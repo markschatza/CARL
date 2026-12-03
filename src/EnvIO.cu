@@ -52,7 +52,8 @@ __global__ void packObsKernel(
     int nCars,
     bool invertOrange,
     bool normalize,
-    bool previousControls)
+    bool previousControls,
+    bool boostPadTimers)
 {
     const int agentIdx = blockIdx.x * blockDim.x + threadIdx.x;
     if (agentIdx >= nSim * nCars)
@@ -71,7 +72,7 @@ __global__ void packObsKernel(
     packObservations(
         state, simIdx, observerIdx,
         nCars, invertOrange,
-        obs + agentIdx * obsDim, previousControls);
+        obs + agentIdx * obsDim, previousControls, boostPadTimers);
         
     if (normalize)
     {
@@ -364,7 +365,8 @@ EnvIO::EnvIO(
     cudaStream_t stream,
     bool invertOrange,
     bool normalize,
-    bool previousControls)
+    bool previousControls,
+    bool boostPadTimers)
     : nSim(nSim)
     , nCars(nCars)
     , obsDim(observationDim(nCars, previousControls))
@@ -373,6 +375,7 @@ EnvIO::EnvIO(
     , invertOrange(invertOrange)
     , normalize(normalize)
     , previousControls(previousControls)
+    , boostPadTimers(boostPadTimers)
     , stream(stream)
 {
     obsShape[0] = nSim;
@@ -451,7 +454,7 @@ void EnvIO::packObs(GameState* d_state, const bool* resetMask)
 {
     packObsKernel<<<perAgentConfig.gridDim,
         perAgentConfig.blockDim, 0, stream>>>(
-        d_state, d_obs, resetMask, nSim, nCars, invertOrange, normalize, previousControls);
+        d_state, d_obs, resetMask, nSim, nCars, invertOrange, normalize, previousControls, boostPadTimers);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -459,7 +462,7 @@ void EnvIO::packTransitionObs(GameState* d_state)
 {
     packObsKernel<<<perAgentConfig.gridDim,
         perAgentConfig.blockDim, 0, stream>>>(
-        d_state, d_transitionObs, d_dones, nSim, nCars, invertOrange, normalize, previousControls);
+        d_state, d_transitionObs, d_dones, nSim, nCars, invertOrange, normalize, previousControls, boostPadTimers);
     CUDA_CHECK(cudaGetLastError());
 }
 

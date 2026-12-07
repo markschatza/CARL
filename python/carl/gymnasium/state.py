@@ -266,21 +266,43 @@ class CARLObservation(_CARLTensor):
         return self[..., self._goal_start + carl.OBS_RELATIVE_GOALS + 1]
 
     @property
+    def _controller_end(self) -> int:
+        return (self._goal_start + carl.OBS_RELATIVE_GOALS + carl.OBS_EGO_DODGE
+                + carl.OBS_EGO_CONTROLLER)
+
+    @property
     def ego_controller(self) -> th.Tensor:
-        start = self._goal_start + carl.OBS_RELATIVE_GOALS + carl.OBS_EGO_DODGE
-        end = start + carl.OBS_EGO_CONTROLLER
-        if self.shape[-1] not in (end, end + carl.OBS_PREVIOUS_CONTROLS):
+        end = self._controller_end
+        start = end - carl.OBS_EGO_CONTROLLER
+        if self.shape[-1] not in (
+            end,
+            end + carl.OBS_PREVIOUS_CONTROLS,
+            end + carl.BALL_PRED_DIM,
+            end + carl.OBS_PREVIOUS_CONTROLS + carl.BALL_PRED_DIM,
+        ):
             raise ValueError("observation does not match ego controller v3")
         return self[..., start:end]
 
     @property
     def ego_previous_controls(self) -> th.Tensor:
         _ = self.ego_controller
-        start = (self._goal_start + carl.OBS_RELATIVE_GOALS
-                 + carl.OBS_EGO_DODGE + carl.OBS_EGO_CONTROLLER)
-        if self.shape[-1] != start + carl.OBS_PREVIOUS_CONTROLS:
+        start = self._controller_end
+        end = start + carl.OBS_PREVIOUS_CONTROLS
+        if self.shape[-1] not in (end, end + carl.BALL_PRED_DIM):
             raise ValueError("observation does not include previous controls")
-        return self[..., start:]
+        return self[..., start:end]
+
+    @property
+    def ball_prediction(self) -> th.Tensor:
+        base = self._controller_end
+        if self.shape[-1] not in (
+            base + carl.BALL_PRED_DIM,
+            base + carl.OBS_PREVIOUS_CONTROLS + carl.BALL_PRED_DIM,
+        ):
+            raise ValueError("observation does not include ball predictions")
+        return self[..., -carl.BALL_PRED_DIM:].view(
+            *self.shape[:-1], carl.BALL_PRED_COUNT, 6
+        )
 
     @property
     def ego_has_jumped(self) -> th.Tensor:

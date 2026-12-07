@@ -11,8 +11,8 @@
 
 #include "RLEnvironment.cuh"
 #include "EnvIO.cuh"
-#include "State/Replay.cuh"
 #include "Physics/BoostPads.cuh"
+#include "State/Replay.cuh"
 
 namespace py = pybind11;
 
@@ -86,6 +86,7 @@ class EnvWrapper
     RLEnvironment env;
     EnvIO io;
     int frameskip;
+    bool ballPrediction;
     std::deque<PendingReset> pendingResets;
 
     void releaseResetInputs()
@@ -294,10 +295,12 @@ public:
         bool invertOrange,
         bool normalize,
         bool previousControls,
-        bool boostPadTimers)
+        bool boostPadTimers,
+        bool ballPrediction)
         : env(nSim, nBlue, nOrange, seed)
         , io(nSim, env.getNCars(), env.getStream(), invertOrange, normalize, previousControls, boostPadTimers)
         , frameskip(frameskip)
+        , ballPrediction(ballPrediction)
     {
         if (frameskip < 1)
         {
@@ -336,6 +339,10 @@ public:
         io.packRewardsDones(env.getDeviceState());
         io.packTransitionState(env.getDeviceState(), frameskip);
         io.packTransitionObs(env.getDeviceState());
+        if (ballPrediction)
+        {
+            io.packTransitionBallPred(env.getDeviceState(), frameskip);
+        }
         env.resetDones(
             io.getMaxTicks(), io.getOvertimeTimeoutTicks(),
             io.getNoTouchTimeoutTicks());
@@ -362,6 +369,10 @@ public:
         io.packRewardsDones(env.getDeviceState());
         io.packTransitionState(env.getDeviceState(), frameskip);
         io.packTransitionObs(env.getDeviceState());
+        if (ballPrediction)
+        {
+            io.packTransitionBallPred(env.getDeviceState(), frameskip);
+        }
         env.resetDones(
             io.getMaxTicks(), io.getOvertimeTimeoutTicks(),
             io.getNoTouchTimeoutTicks());
@@ -753,6 +764,21 @@ public:
         return tensorToCapsule(io.getTransitionObsTensor());
     }
 
+    py::object getBallPrediction()
+    {
+        io.packBallPred(env.getDeviceState(), frameskip);
+        return tensorToCapsule(io.getBallPredTensor());
+    }
+
+    py::object getTransitionBallPrediction()
+    {
+        if (!ballPrediction)
+        {
+            throw py::value_error("ball_prediction must be enabled to read transition ball predictions");
+        }
+        return tensorToCapsule(io.getTransitionBallPredTensor());
+    }
+
     py::object getState()
     {
         return tensorToCapsule(io.getStateTensor());
@@ -931,6 +957,8 @@ PYBIND11_MODULE(_carl, m)
     m.attr("REPLAY_3V3_WORDS") = replayWords<6>;
     m.attr("CAR_INTERNAL_SIZE") = static_cast<int>(CAR_INTERNAL_SIZE);
     m.attr("OBS_EGO_DODGE_TIME_INDEX") = OBS_EGO_DODGE_TIME_INDEX;
+    m.attr("BALL_PRED_COUNT") = BALL_PRED_COUNT;
+    m.attr("BALL_PRED_DIM") = BALL_PRED_DIM;
 
     m.attr("PHYS_TICKS_PER_SECOND") = PHYS_TICKS_PER_SECOND;
     m.attr("PHYS_DT") = PHYS_DT;
@@ -953,14 +981,15 @@ PYBIND11_MODULE(_carl, m)
     m.attr("BOOST_PAD_POSITIONS") = boostPadPositions;
 
     py::class_<EnvWrapper>(m, "Env")
-        .def(py::init<int, int, int, int, int, bool, bool, bool, bool>(),
+        .def(py::init<int, int, int, int, int, bool, bool, bool, bool, bool>(),
              py::arg("n_sim"), py::arg("n_blue"),
              py::arg("n_orange"), py::arg("seed"),
              py::arg("frameskip") = 1,
              py::arg("invert_orange") = true,
              py::arg("normalize") = false,
              py::arg("previous_controls") = false,
-             py::arg("boost_pad_timers") = false)
+             py::arg("boost_pad_timers") = false,
+             py::arg("ball_prediction") = false)
 
         .def("step",  &EnvWrapper::step, py::arg("actions"))
         .def("step_continuous", &EnvWrapper::stepContinuous, py::arg("actions"))
@@ -1006,6 +1035,8 @@ PYBIND11_MODULE(_carl, m)
         .def("restore_replay_3v3", &EnvWrapper::replay<true, 6>)
         .def("get_obs",              &EnvWrapper::getObs)
         .def("get_transition_obs",   &EnvWrapper::getTransitionObs)
+        .def("get_ball_prediction",  &EnvWrapper::getBallPrediction)
+        .def("get_transition_ball_prediction", &EnvWrapper::getTransitionBallPrediction)
         .def("get_state",            &EnvWrapper::getState)
         .def("get_transition_state", &EnvWrapper::getTransitionState)
         .def("get_rewards",          &EnvWrapper::getRewards)

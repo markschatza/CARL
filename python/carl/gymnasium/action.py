@@ -6,9 +6,11 @@ from carl import ACTION_NVECS
 
 
 class CARLActionCodec(nn.Module):
-    def __init__(self, previous_controls: bool = False):
+    def __init__(self, previous_controls: bool = False, ball_prediction: bool = False):
         super().__init__()
         self._controls_size = carl.OBS_PREVIOUS_CONTROLS if previous_controls else 0
+        self._ball_pred_size = carl.BALL_PRED_DIM if ball_prediction else 0
+        self._tail_size = self._controls_size + self._ball_pred_size
     
     @property
     def action_shape(self) -> tuple[int, ...]:
@@ -18,9 +20,9 @@ class CARLActionCodec(nn.Module):
         on_ground = observation[..., carl.OBS_EGO_ON_GROUND_INDEX].bool()
         has_boost = observation[..., carl.OBS_EGO_BOOST_INDEX].gt(0)
 
-        flip_available = observation[..., carl.OBS_EGO_FLIP_INDEX - self._controls_size].bool()
+        flip_available = observation[..., carl.OBS_EGO_FLIP_INDEX - self._tail_size].bool()
         jump_available = on_ground | (flip_available & (
-            observation[..., carl.OBS_EGO_DODGE_TIME_INDEX - self._controls_size] > carl.PHYS_DT
+            observation[..., carl.OBS_EGO_DODGE_TIME_INDEX - self._tail_size] > carl.PHYS_DT
         ))
 
         mask = th.ones(

@@ -105,6 +105,7 @@ class CARLTorchVectorEnv(VectorEnv):
         normalize:                bool = False,
         previous_controls:        bool = False,
         boost_pad_timers:         bool = False,
+        ball_prediction:          bool = False,
         copy_outputs:             bool = True,
         synchronize:              bool = False,
         reward_funcs:             Iterable[RewardFunction] | None = None,
@@ -132,8 +133,10 @@ class CARLTorchVectorEnv(VectorEnv):
         self.defer_episode_reporting = defer_episode_reporting
         self._episode_reports: list[tuple[th.Tensor, th.Tensor, th.Tensor]] = []
         self.discrete_actions = discrete_actions
+        self.ball_prediction = bool(ball_prediction)
         self._state: CarlState | None = None
         self._observation: CARLObservation | None = None
+        self._cached_ball_pred: th.Tensor | None = None
 
         self._env = carl.Env(
             n_sim=n_sim,
@@ -145,6 +148,7 @@ class CARLTorchVectorEnv(VectorEnv):
             normalize=normalize,
             previous_controls=previous_controls,
             boost_pad_timers=boost_pad_timers,
+            ball_prediction=self.ball_prediction,
         )
         self._stream = th.cuda.ExternalStream(self._env.stream, device=self.device)
         self._env.max_ticks = max_ticks
@@ -166,7 +170,12 @@ class CARLTorchVectorEnv(VectorEnv):
             BOOST_PAD_POSITIONS, dtype=th.float32, device=self.device
         )
         self.action_codec = (
-            CARLActionCodec(previous_controls=previous_controls).to(self.device) if discrete_actions else None
+            CARLActionCodec(
+                previous_controls=previous_controls,
+                ball_prediction=self.ball_prediction,
+            ).to(self.device)
+            if discrete_actions
+            else None
         )
 
         self._episode_return = th.zeros(self.n_envs, device=self.device)
@@ -175,8 +184,9 @@ class CARLTorchVectorEnv(VectorEnv):
         self._episode_ticks = th.zeros(n_sim, dtype=th.int32, device=self.device)
         self._overtime = th.zeros(n_sim, dtype=th.bool, device=self.device)
 
+        obs_dim = self._env.obs_dim + (carl.BALL_PRED_DIM if self.ball_prediction else 0)
         self.single_observation_space = gym.spaces.Box(
-            -np.inf, np.inf, (self._env.obs_dim,), np.float32
+            -np.inf, np.inf, (obs_dim,), np.float32
         )
 
         if discrete_actions:
@@ -218,12 +228,46 @@ class CARLTorchVectorEnv(VectorEnv):
         )
 
     def _observe(self) -> CARLObservation:
-        self._sync()
-        obs = self._tensor(self._env.get_obs()).view(self.n_envs, self._env.obs_dim)
+        if self.ball_prediction:
+            cached = self._cached_ball_pred
+            self._cached_ball_pred = None
+            if cached is not None:
+                self._sync()
+                bp = cached
+            else:
+                bp = self._tensor(self._env.get_ball_prediction(), copy=False).view(
+                    self.n_envs, carl.BALL_PRED_DIM
+                )
+                self._sync()
+            obs = self._tensor(self._env.get_obs(), copy=False).view(
+                self.n_envs, self._env.obs_dim
+            )
+            obs = th.cat((obs, bp), dim=-1)
+        else:
+            self._sync()
+            obs = self._tensor(self._env.get_obs()).view(
+                self.n_envs, self._env.obs_dim
+            )
         observation = CARLObservation.from_tensor(obs, self.n_cars)
         self._state = self._carl_state(self._env.get_state()) if self.reward_funcs else None
         self._observation = observation if self.reward_funcs else None
         return observation
+
+    def _transition_observation(self) -> CARLObservation:
+        if self.ball_prediction:
+            bp = self._tensor(self._env.get_transition_ball_prediction(), copy=False).view(
+                self.n_envs, carl.BALL_PRED_DIM
+            )
+            self._sync()
+            obs = self._tensor(self._env.get_transition_obs(), copy=False).view(
+                self.n_envs, self._env.obs_dim
+            )
+            obs = th.cat((obs, bp), dim=-1)
+        else:
+            obs = self._tensor(self._env.get_transition_obs()).view(
+                self.n_envs, self._env.obs_dim
+            )
+        return CARLObservation.from_tensor(obs, self.n_cars)
 
     def _apply_reset_state(self, reset_mask: th.Tensor) -> None:
         if self.reset_state_provider is None:
@@ -381,11 +425,31 @@ class CARLTorchVectorEnv(VectorEnv):
         if self._state is None or self._observation is None:
             raise RuntimeError("reset must be called before using custom rewards")
 
-        current_observation = CARLObservation.from_tensor(
-            self._tensor(self._env.get_obs()).view(
+        if self.ball_prediction:
+            bp = self._tensor(self._env.get_ball_prediction(), copy=False).view(
+                self.n_envs, carl.BALL_PRED_DIM
+            )
+            self._sync()
+            cur_base = self._tensor(self._env.get_obs(), copy=False).view(
+                self.n_envs, self._env.obs_dim
+            )
+            current_raw = th.cat((cur_base, bp), dim=-1)
+            can_reuse = (
+                self.reset_state_provider is None
+                or (not self.masked_resets and not done.any().item())
+            )
+            self._cached_ball_pred = bp.clone() if can_reuse else None
+            if done.any().item():
+                term_obs = self._transition_observation()
+                done_mask = self._per_car(done)[:, None]
+                current_raw = th.where(done_mask, term_obs, current_raw)
+        else:
+            current_raw = self._tensor(self._env.get_obs()).view(
                 self.n_envs,
                 self._env.obs_dim,
-            ),
+            )
+        current_observation = CARLObservation.from_tensor(
+            current_raw,
             self.n_cars,
         )
         context = RewardContext(
@@ -431,6 +495,7 @@ class CARLTorchVectorEnv(VectorEnv):
         if options:
             raise NotImplementedError("CARL reset options are not supported")
 
+        self._cached_ball_pred = None
         self._sync()
         self._env.reset()
         self._apply_reset_state(th.ones(self.n_sim, dtype=th.bool, device=self.device))
@@ -446,6 +511,7 @@ class CARLTorchVectorEnv(VectorEnv):
         simulation_indices: th.Tensor | None = None,
     ) -> th.Tensor:
         self._check_open()
+        self._cached_ball_pred = None
         self._sync()
         self._env.set_ball(
             position.contiguous(),
@@ -471,6 +537,7 @@ class CARLTorchVectorEnv(VectorEnv):
         simulation_indices: th.Tensor | None = None,
     ) -> th.Tensor:
         self._check_open()
+        self._cached_ball_pred = None
         self._sync()
         self._env.set_car(
             position.contiguous(),
@@ -546,12 +613,7 @@ class CARLTorchVectorEnv(VectorEnv):
 
             info = {
                 **reward_info,
-                "final_obs": CARLObservation.from_tensor(
-                    self._tensor(self._env.get_transition_obs()).view(
-                        self.n_envs, self._env.obs_dim,
-                    ),
-                    self.n_cars,
-                ),
+                "final_obs": self._transition_observation(),
                 "_final_obs": done,
             }
             return obs, reward, terminated, truncated, info
@@ -563,12 +625,7 @@ class CARLTorchVectorEnv(VectorEnv):
             info = {
                 "reward":     self._episode_return[finished].cpu().tolist(),
                 "length":     self._episode_length[finished].cpu().tolist(),
-                "final_obs":  CARLObservation.from_tensor(
-                    self._tensor(self._env.get_transition_obs()).view(
-                        self.n_envs, self._env.obs_dim
-                    ),
-                    self.n_cars,
-                ),
+                "final_obs":  self._transition_observation(),
                 "_final_obs": done,
                 **reward_info,
             }

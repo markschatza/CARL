@@ -5,6 +5,9 @@
 #include "State/GameState.cuh"
 #include "State/Workspace.cuh"
 
+constexpr int BALL_PRED_COUNT = 5;
+constexpr int BALL_PRED_DIM = BALL_PRED_COUNT * 6;
+
 struct ArenaMesh;
 
 // --- DLPack capsule helpers ---
@@ -49,11 +52,19 @@ private:
     DiscreteControls* d_actions = nullptr;
     ContinuousControls* d_continuousActions = nullptr;
 
+    float*   d_ballPred = nullptr;
+    Vec3*    d_bpPosBT = nullptr;
+    Vec3*    d_bpVelBT = nullptr;
+    bool     ballPredAllocated = false;
+
     int64_t obsShape[3];
+    int64_t ballPredShape[3];
     int64_t stateShape[2];
     int64_t actShape[3];
     int64_t rewardShape[1];
     int64_t doneShape[1];
+
+    void ensureBallPredAllocated();
 
     int  nSim;
     int  nCars;
@@ -86,6 +97,7 @@ public:
     // Pack state into observation buffer
     void packObs(GameState* d_state, const bool* resetMask = nullptr);
     void packTransitionObs(GameState* d_state);
+    void packBallPred(GameState* d_state, int frameskip);
 
     // Pack canonical state before and after same-step autoreset
     void packState(GameState* d_state, const bool* resetMask = nullptr);
@@ -98,6 +110,7 @@ public:
     // DLPack accessors (caller owns the capsule)
     DLManagedTensor* getObsTensor();
     DLManagedTensor* getTransitionObsTensor();
+    DLManagedTensor* getBallPredTensor();
     DLManagedTensor* getStateTensor();
     DLManagedTensor* getTransitionStateTensor();
     DLManagedTensor* getActionsTensor();

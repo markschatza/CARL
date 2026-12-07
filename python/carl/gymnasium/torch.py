@@ -105,6 +105,7 @@ class CARLTorchVectorEnv(VectorEnv):
         normalize:                bool = False,
         previous_controls:        bool = False,
         boost_pad_timers:         bool = False,
+        ball_prediction:          bool = False,
         copy_outputs:             bool = True,
         synchronize:              bool = False,
         reward_funcs:             Iterable[RewardFunction] | None = None,
@@ -132,6 +133,7 @@ class CARLTorchVectorEnv(VectorEnv):
         self.defer_episode_reporting = defer_episode_reporting
         self._episode_reports: list[tuple[th.Tensor, th.Tensor, th.Tensor]] = []
         self.discrete_actions = discrete_actions
+        self.ball_prediction = bool(ball_prediction)
         self._state: CarlState | None = None
         self._observation: CARLObservation | None = None
 
@@ -175,8 +177,9 @@ class CARLTorchVectorEnv(VectorEnv):
         self._episode_ticks = th.zeros(n_sim, dtype=th.int32, device=self.device)
         self._overtime = th.zeros(n_sim, dtype=th.bool, device=self.device)
 
+        obs_dim = self._env.obs_dim + (carl.BALL_PRED_DIM if self.ball_prediction else 0)
         self.single_observation_space = gym.spaces.Box(
-            -np.inf, np.inf, (self._env.obs_dim,), np.float32
+            -np.inf, np.inf, (obs_dim,), np.float32
         )
 
         if discrete_actions:
@@ -218,8 +221,20 @@ class CARLTorchVectorEnv(VectorEnv):
         )
 
     def _observe(self) -> CARLObservation:
-        self._sync()
-        obs = self._tensor(self._env.get_obs()).view(self.n_envs, self._env.obs_dim)
+        if self.ball_prediction:
+            bp = self._tensor(self._env.get_ball_prediction(), copy=False).view(
+                self.n_envs, carl.BALL_PRED_DIM
+            )
+            self._sync()
+            obs = self._tensor(self._env.get_obs(), copy=False).view(
+                self.n_envs, self._env.obs_dim
+            )
+            obs = th.cat((obs, bp), dim=-1)
+        else:
+            self._sync()
+            obs = self._tensor(self._env.get_obs()).view(
+                self.n_envs, self._env.obs_dim
+            )
         observation = CARLObservation.from_tensor(obs, self.n_cars)
         self._state = self._carl_state(self._env.get_state()) if self.reward_funcs else None
         self._observation = observation if self.reward_funcs else None

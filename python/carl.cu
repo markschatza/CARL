@@ -11,8 +11,8 @@
 
 #include "RLEnvironment.cuh"
 #include "EnvIO.cuh"
-#include "State/Replay.cuh"
 #include "Physics/BoostPads.cuh"
+#include "State/Replay.cuh"
 
 namespace py = pybind11;
 
@@ -753,6 +753,12 @@ public:
         return tensorToCapsule(io.getTransitionObsTensor());
     }
 
+    py::object getBallPrediction()
+    {
+        io.packBallPred(env.getDeviceState(), frameskip);
+        return tensorToCapsule(io.getBallPredTensor());
+    }
+
     py::object getState()
     {
         return tensorToCapsule(io.getStateTensor());
@@ -931,6 +937,8 @@ PYBIND11_MODULE(_carl, m)
     m.attr("REPLAY_3V3_WORDS") = replayWords<6>;
     m.attr("CAR_INTERNAL_SIZE") = static_cast<int>(CAR_INTERNAL_SIZE);
     m.attr("OBS_EGO_DODGE_TIME_INDEX") = OBS_EGO_DODGE_TIME_INDEX;
+    m.attr("BALL_PRED_COUNT") = BALL_PRED_COUNT;
+    m.attr("BALL_PRED_DIM") = BALL_PRED_DIM;
 
     m.attr("PHYS_TICKS_PER_SECOND") = PHYS_TICKS_PER_SECOND;
     m.attr("PHYS_DT") = PHYS_DT;
@@ -1006,6 +1014,7 @@ PYBIND11_MODULE(_carl, m)
         .def("restore_replay_3v3", &EnvWrapper::replay<true, 6>)
         .def("get_obs",              &EnvWrapper::getObs)
         .def("get_transition_obs",   &EnvWrapper::getTransitionObs)
+        .def("get_ball_prediction",  &EnvWrapper::getBallPrediction)
         .def("get_state",            &EnvWrapper::getState)
         .def("get_transition_state", &EnvWrapper::getTransitionState)
         .def("get_rewards",          &EnvWrapper::getRewards)

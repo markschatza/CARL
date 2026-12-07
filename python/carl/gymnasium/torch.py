@@ -147,6 +147,7 @@ class CARLTorchVectorEnv(VectorEnv):
             normalize=normalize,
             previous_controls=previous_controls,
             boost_pad_timers=boost_pad_timers,
+            ball_prediction=self.ball_prediction,
         )
         self._stream = th.cuda.ExternalStream(self._env.stream, device=self.device)
         self._env.max_ticks = max_ticks
@@ -168,7 +169,12 @@ class CARLTorchVectorEnv(VectorEnv):
             BOOST_PAD_POSITIONS, dtype=th.float32, device=self.device
         )
         self.action_codec = (
-            CARLActionCodec(previous_controls=previous_controls).to(self.device) if discrete_actions else None
+            CARLActionCodec(
+                previous_controls=previous_controls,
+                ball_prediction=self.ball_prediction,
+            ).to(self.device)
+            if discrete_actions
+            else None
         )
 
         self._episode_return = th.zeros(self.n_envs, device=self.device)
@@ -239,6 +245,22 @@ class CARLTorchVectorEnv(VectorEnv):
         self._state = self._carl_state(self._env.get_state()) if self.reward_funcs else None
         self._observation = observation if self.reward_funcs else None
         return observation
+
+    def _transition_observation(self) -> CARLObservation:
+        if self.ball_prediction:
+            bp = self._tensor(self._env.get_transition_ball_prediction(), copy=False).view(
+                self.n_envs, carl.BALL_PRED_DIM
+            )
+            self._sync()
+            obs = self._tensor(self._env.get_transition_obs(), copy=False).view(
+                self.n_envs, self._env.obs_dim
+            )
+            obs = th.cat((obs, bp), dim=-1)
+        else:
+            obs = self._tensor(self._env.get_transition_obs()).view(
+                self.n_envs, self._env.obs_dim
+            )
+        return CARLObservation.from_tensor(obs, self.n_cars)
 
     def _apply_reset_state(self, reset_mask: th.Tensor) -> None:
         if self.reset_state_provider is None:
@@ -396,11 +418,24 @@ class CARLTorchVectorEnv(VectorEnv):
         if self._state is None or self._observation is None:
             raise RuntimeError("reset must be called before using custom rewards")
 
-        current_observation = CARLObservation.from_tensor(
-            self._tensor(self._env.get_obs()).view(
+        if self.ball_prediction:
+            bp = self._tensor(self._env.get_ball_prediction(), copy=False).view(
+                self.n_envs, carl.BALL_PRED_DIM
+            )
+            self._sync()
+            current_raw = th.cat((
+                self._tensor(self._env.get_obs(), copy=False).view(
+                    self.n_envs, self._env.obs_dim
+                ),
+                bp,
+            ), dim=-1)
+        else:
+            current_raw = self._tensor(self._env.get_obs()).view(
                 self.n_envs,
                 self._env.obs_dim,
-            ),
+            )
+        current_observation = CARLObservation.from_tensor(
+            current_raw,
             self.n_cars,
         )
         context = RewardContext(
@@ -561,12 +596,7 @@ class CARLTorchVectorEnv(VectorEnv):
 
             info = {
                 **reward_info,
-                "final_obs": CARLObservation.from_tensor(
-                    self._tensor(self._env.get_transition_obs()).view(
-                        self.n_envs, self._env.obs_dim,
-                    ),
-                    self.n_cars,
-                ),
+                "final_obs": self._transition_observation(),
                 "_final_obs": done,
             }
             return obs, reward, terminated, truncated, info
@@ -578,12 +608,7 @@ class CARLTorchVectorEnv(VectorEnv):
             info = {
                 "reward":     self._episode_return[finished].cpu().tolist(),
                 "length":     self._episode_length[finished].cpu().tolist(),
-                "final_obs":  CARLObservation.from_tensor(
-                    self._tensor(self._env.get_transition_obs()).view(
-                        self.n_envs, self._env.obs_dim
-                    ),
-                    self.n_cars,
-                ),
+                "final_obs":  self._transition_observation(),
                 "_final_obs": done,
                 **reward_info,
             }

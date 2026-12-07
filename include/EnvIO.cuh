@@ -53,6 +53,7 @@ private:
     ContinuousControls* d_continuousActions = nullptr;
 
     float*   d_ballPred = nullptr;
+    float*   d_transitionBallPred = nullptr;
     Vec3*    d_bpPosBT = nullptr;
     Vec3*    d_bpVelBT = nullptr;
     bool     ballPredAllocated = false;
@@ -98,6 +99,7 @@ public:
     void packObs(GameState* d_state, const bool* resetMask = nullptr);
     void packTransitionObs(GameState* d_state);
     void packBallPred(GameState* d_state, int frameskip);
+    void packTransitionBallPred(GameState* d_state, int frameskip);
 
     // Pack canonical state before and after same-step autoreset
     void packState(GameState* d_state, const bool* resetMask = nullptr);
@@ -111,6 +113,7 @@ public:
     DLManagedTensor* getObsTensor();
     DLManagedTensor* getTransitionObsTensor();
     DLManagedTensor* getBallPredTensor();
+    DLManagedTensor* getTransitionBallPredTensor();
     DLManagedTensor* getStateTensor();
     DLManagedTensor* getTransitionStateTensor();
     DLManagedTensor* getActionsTensor();

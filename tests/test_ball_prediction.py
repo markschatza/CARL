@@ -167,6 +167,130 @@ class BallPredictionTests(unittest.TestCase):
         torch.cuda.synchronize()
         torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-4)
 
+    def test_crossbar_bounce_and_goal_freeze_threshold(self):
+        env = self.make_env(n_sim=3, ball_prediction=True)
+        env.reset()
+        car_pos = torch.tensor(
+            [[[3500.0, -4500.0, 17.0], [-3500.0, 4500.0, 17.0]]],
+            device=env.device,
+        ).repeat(3, 1, 1)
+        car_rot = torch.tensor(
+            [[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]]],
+            device=env.device,
+        ).repeat(3, 1, 1)
+        zeros = torch.zeros((3, 2, 3), device=env.device)
+        demoed = torch.ones((3, 2), device=env.device, dtype=torch.bool)
+        env.set_car(car_pos, car_rot, zeros, zeros, demoed)
+
+        # 0: crossbar bounce (4900 -> hits crossbar at 5120, bounces back into field)
+        # 1: inside goal mouth below detectGoal() threshold (5214 <= 5215.5) -> not frozen
+        # 2: scored past detectGoal() threshold (5216 > 5215.5) -> frozen
+        obs0 = env.set_ball(
+            torch.tensor([[0.0, 4900.0, 635.0], [0.0, 5214.0, 200.0], [0.0, 5216.0, 200.0]], device=env.device),
+            torch.tensor([[0.0, 1800.0, 0.0], [0.0, -800.0, 0.0], [0.0, 500.0, 0.0]], device=env.device),
+            torch.zeros((3, 3), device=env.device),
+        )
+        pred0 = obs0.ball_prediction.view(3, 2, carl.BALL_PRED_COUNT, 6).clone()
+
+        # Sim 2 is frozen at step 0 threshold.
+        self.assertTrue(torch.allclose(pred0[2, 0, :, :3], obs0[4:5, :3].expand(5, 3), atol=1e-6))
+        self.assertTrue(torch.allclose(pred0[2, 0, :, 3:], torch.zeros((5, 3), device=env.device), atol=1e-6))
+        # Sim 1 is NOT frozen (moves toward y < 5214).
+        self.assertLess(pred0[1, 0, 0, 1].item(), obs0[2, 1].item())
+
+        zero_actions = torch.zeros((6, 7), device=env.device, dtype=torch.int32)
+        for step in range(1, 5):
+            obs, _, term, trunc, _ = env.step(zero_actions)
+            self.assertFalse(term[:4].any().item())
+            self.assertFalse(trunc.any().item())
+        # Sim 0 bounces back off crossbar (not into goal); Sim 1 (exited before 5215.5) matches actual sim step 4 exactly.
+        actual_pv = obs[:4, :6].view(2, 2, 6)
+        self.assertLess(pred0[0, 0, 0, 1].item(), 5120.0 / 6000.0)
+        self.assertLess(pred0[0, 0, 0, 4].item(), 0.0)
+        self.assertLess(actual_pv[0, 0, 4].item(), 0.0)
+        torch.testing.assert_close(pred0[0, :, 0, :3], actual_pv[0, :, :3], rtol=0.05, atol=0.05)
+        torch.testing.assert_close(pred0[1, :, 0, :], actual_pv[1], rtol=1e-4, atol=1e-4)
+
+    def test_action_mask_views_custom_reward_and_final_obs(self):
+        for prev in (False, True):
+            with self.subTest(previous_controls=prev):
+                env_off = self.make_env(n_sim=3, previous_controls=prev, ball_prediction=False)
+                env_on = self.make_env(n_sim=3, previous_controls=prev, ball_prediction=True)
+                car_pos = torch.tensor(
+                    [[[0.0, 0.0, 17.0], [0.0, 2000.0, 17.0]],
+                     [[0.0, 0.0, 300.0], [0.0, 2000.0, 300.0]],
+                     [[0.0, 0.0, 300.0], [0.0, 2000.0, 300.0]]],
+                    device=env_on.device,
+                )
+                car_rot = torch.tensor([[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]]], device=env_on.device).repeat(3, 1, 1)
+                zeros = torch.zeros((3, 2, 3), device=env_on.device)
+                demoed = torch.zeros((3, 2), device=env_on.device, dtype=torch.bool)
+                internal = torch.zeros((3, 2, carl.CAR_INTERNAL_SIZE), device=env_on.device)
+                # Sim 0 grounded, Sim 1 airborne with unused flip, Sim 2 already flipped.
+                internal[1, :, 0] = 1.0  # has_jumped
+                internal[1, :, 3] = 0.5  # jump_timer (dodge remaining)
+                internal[2, :, 0] = 1.0
+                internal[2, :, 1] = 1.0  # has_flipped / double jumped
+                internal[2, :, 3] = 0.0
+
+                for e in (env_off, env_on):
+                    e.reset()
+                obs_off = env_off.set_car(car_pos, car_rot, zeros, zeros, demoed, internal_state=internal)
+                obs_on = env_on.set_car(car_pos, car_rot, zeros, zeros, demoed, internal_state=internal)
+                torch.testing.assert_close(env_on.action_codec.mask(obs_on), env_off.action_codec.mask(obs_off))
+
+                # Named CARLObservation views must work cleanly with ball_prediction=True.
+                _ = obs_on.ego_controller
+                _ = obs_on.ego_has_jumped
+                _ = obs_on.ego_flip_time
+                self.assertEqual(obs_on.ball_prediction.shape, (6, 5, 6))
+                if prev:
+                    self.assertEqual(obs_on.ego_previous_controls.shape, (6, carl.OBS_PREVIOUS_CONTROLS))
+                else:
+                    with self.assertRaises(ValueError):
+                        _ = obs_on.ego_previous_controls
+
+        # Custom reward comparing current_observation - previous_observation + final_obs in both modes.
+        def shape_diff_reward(ctx):
+            diff = ctx.current_observation - ctx.previous_observation
+            return diff[..., :3].norm(dim=-1).view(ctx.actions.shape[:2])
+
+        for defer in (False, True):
+            with self.subTest(defer_episode_reporting=defer):
+                env = CARLTorchVectorEnv(
+                    n_sim=2,
+                    n_blue=1,
+                    n_orange=1,
+                    seed=1234,
+                    frameskip=8,
+                    normalize=True,
+                    invert_orange=True,
+                    boost_pad_timers=True,
+                    ball_prediction=True,
+                    discrete_actions=True,
+                    max_ticks=8,
+                    overtime_timeout_ticks=8,
+                    defer_episode_reporting=defer,
+                    reward_funcs=[shape_diff_reward],
+                )
+                self.addCleanup(env.close)
+                env.reset()
+                env.set_ball(
+                    torch.tensor([[0.0, 0.0, 500.0], [100.0, 200.0, 600.0]], device=env.device),
+                    torch.tensor([[500.0, 400.0, 200.0], [-400.0, 600.0, 100.0]], device=env.device),
+                    torch.zeros((2, 3), device=env.device),
+                )
+                acts = torch.zeros((4, 7), device=env.device, dtype=torch.int32)
+                for _ in range(4):
+                    obs, _, _, trunc, info = env.step(acts)
+                    if trunc.all().item():
+                        break
+                self.assertTrue(trunc.all().item())
+                self.assertEqual(obs.shape, (4, 174))
+                self.assertEqual(info["final_obs"].shape, (4, 174))
+                self.assertGreater(info["final_obs"].ball_prediction.abs().max().item(), 0.0)
+                env.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,9 +11,8 @@ constexpr float BP_SIDE_X = 4096.f;
 constexpr float BP_BACK_Y = 5120.f;
 constexpr float BP_CEIL_Z = 2044.f;
 constexpr float BP_CORNER_SUM = 8064.f;
-constexpr float BP_GOAL_HALF_WIDTH = 892.755f;
-constexpr float BP_GOAL_HEIGHT = 642.775f;
-constexpr float BP_GOAL_FREEZE_Y = 5213.f;
+constexpr float BP_GOAL_HALF_WIDTH = 900.f;
+constexpr float BP_GOAL_HEIGHT = 648.f;
 constexpr float BP_R_FLOOR = 256.f;
 constexpr float BP_R_CEIL = 512.f;
 
@@ -35,8 +34,8 @@ CARL_D CARL_FI void bpPushContact(
     }
 }
 
-// Analytic Soccar SDF matching standard floor/walls/ceiling, 45-degree corners,
-// floor (R=256) and ceiling (R=512) fillets, and goal posts/crossbar.
+// Register-only analytic Soccar SDF matching floor/walls/ceiling, 45-degree corners,
+// floor (R=256) / ceiling (R=512) fillets, and finite goal posts / crossbar.
 CARL_D CARL_FI int gatherAnalyticSoccarContacts(
     BallArenaContact* contacts,
     const Vec3& center)
@@ -99,10 +98,37 @@ CARL_D CARL_FI int gatherAnalyticSoccarContacts(
         bpPushContact(contacts, count, center, { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }, BALL_COLLISION_RADIUS - distCorner);
     }
 
-    if (inGoalOpening && ay > (BP_BACK_Y - BALL_COLLISION_RADIUS - BALL_ARENA_CONTACT_BREAK))
+    if (ay > (BP_BACK_Y - BALL_COLLISION_RADIUS - BALL_ARENA_CONTACT_BREAK))
     {
-        bpPushContact(contacts, count, center, { -sx, 0.f, 0.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HALF_WIDTH - ax));
-        bpPushContact(contacts, count, center, { 0.f, 0.f, -1.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HEIGHT - center.z));
+        if (inGoalOpening)
+        {
+            if (ay <= BP_BACK_Y)
+            {
+                // Approaching goal mouth from field: closest point on post or crossbar rim at |y| = BP_BACK_Y.
+                const float dx = BP_GOAL_HALF_WIDTH - ax;
+                const float dz = BP_GOAL_HEIGHT - center.z;
+                const Vec3 cp = dx < dz
+                    ? Vec3{ sx * BP_GOAL_HALF_WIDTH, sy * BP_BACK_Y, center.z }
+                    : Vec3{ center.x, sy * BP_BACK_Y, BP_GOAL_HEIGHT };
+                const Vec3 diff = center - cp;
+                const float dist = diff.len();
+                if (dist > 1e-4f)
+                {
+                    bpPushContact(contacts, count, center, diff * (1.f / dist), BALL_COLLISION_RADIUS - dist);
+                }
+            }
+            else
+            {
+                bpPushContact(contacts, count, center, { -sx, 0.f, 0.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HALF_WIDTH - ax));
+                bpPushContact(contacts, count, center, { 0.f, 0.f, -1.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HEIGHT - center.z));
+            }
+        }
+        else if (ay > BP_BACK_Y && ax < (BP_GOAL_HALF_WIDTH + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK)
+                 && center.z < (BP_GOAL_HEIGHT + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK))
+        {
+            bpPushContact(contacts, count, center, { -sx, 0.f, 0.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HALF_WIDTH - ax));
+            bpPushContact(contacts, count, center, { 0.f, 0.f, -1.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HEIGHT - center.z));
+        }
     }
 
     return count;
@@ -119,7 +145,8 @@ CARL_D CARL_FI void ballOnlyTick(
     }
 
     const Vec3 pos = posBT * 50.f;
-    if (fabsf(pos.y) >= BP_GOAL_FREEZE_Y)
+    const float goalThreshold = SOCCAR_GOAL_SCORE_BASE_THRESHOLD_Y + BALL_RADIUS;
+    if (fabsf(pos.y) > goalThreshold)
     {
         velBT = Vec3::zero();
         ang = Vec3::zero();
@@ -191,10 +218,12 @@ __global__ void ballPredDirectKernel(
     GameState* __restrict__ state,
     Vec3* __restrict__ predPosBT,
     Vec3* __restrict__ predVelBT,
-    int frameskip)
+    int frameskip,
+    const bool* __restrict__ activeMask)
 {
     const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
     if (simIdx >= state->nSim) return;
+    if (activeMask && !activeMask[simIdx]) return;
 
     const Vec3 pos = Vec3::ldg(state->ball.pos[simIdx]);
     const Vec3 vel = Vec3::ldg(state->ball.vel[simIdx]);
@@ -236,12 +265,15 @@ __global__ void packBallPredKernel(
     int nSim,
     int nCars,
     bool invertOrange,
-    bool normalize)
+    bool normalize,
+    const bool* __restrict__ activeMask)
 {
     const int agentIdx = blockIdx.x * blockDim.x + threadIdx.x;
     if (agentIdx >= nSim * nCars) return;
 
     const int simIdx = agentIdx / nCars;
+    if (activeMask && !activeMask[simIdx]) return;
+
     const int observerIdx = agentIdx % nCars;
     const bool invert = invertOrange && (observerIdx >= state->nBlue);
     const int base = simIdx * BALL_PRED_COUNT;

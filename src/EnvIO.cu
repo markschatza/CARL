@@ -439,6 +439,7 @@ EnvIO::~EnvIO()
     if (ballPredAllocated)
     {
         CUDA_CHECK(cudaFree(d_ballPred));
+        CUDA_CHECK(cudaFree(d_transitionBallPred));
         CUDA_CHECK(cudaFree(d_bpPosBT));
         CUDA_CHECK(cudaFree(d_bpVelBT));
     }
@@ -447,7 +448,10 @@ EnvIO::~EnvIO()
 void EnvIO::ensureBallPredAllocated()
 {
     if (ballPredAllocated) return;
-    CUDA_CHECK(cudaMalloc(&d_ballPred, nSim * nCars * BALL_PRED_DIM * sizeof(float)));
+    const size_t bpBytes = nSim * nCars * BALL_PRED_DIM * sizeof(float);
+    CUDA_CHECK(cudaMalloc(&d_ballPred, bpBytes));
+    CUDA_CHECK(cudaMalloc(&d_transitionBallPred, bpBytes));
+    CUDA_CHECK(cudaMemset(d_transitionBallPred, 0, bpBytes));
     CUDA_CHECK(cudaMalloc(&d_bpPosBT, nSim * BALL_PRED_COUNT * sizeof(Vec3)));
     CUDA_CHECK(cudaMalloc(&d_bpVelBT, nSim * BALL_PRED_COUNT * sizeof(Vec3)));
     ballPredAllocated = true;
@@ -459,19 +463,41 @@ void EnvIO::packBallPred(GameState* d_state, int frameskip)
 
     ballPredDirectKernel<<<perSimConfig.gridDim,
         perSimConfig.blockDim, 0, stream>>>(
-        d_state, d_bpPosBT, d_bpVelBT, frameskip);
+        d_state, d_bpPosBT, d_bpVelBT, frameskip, nullptr);
     CUDA_CHECK(cudaGetLastError());
 
     packBallPredKernel<<<perAgentConfig.gridDim,
         perAgentConfig.blockDim, 0, stream>>>(
         d_state, d_bpPosBT, d_bpVelBT,
-        d_ballPred, nSim, nCars, invertOrange, normalize);
+        d_ballPred, nSim, nCars, invertOrange, normalize, nullptr);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void EnvIO::packTransitionBallPred(GameState* d_state, int frameskip)
+{
+    ensureBallPredAllocated();
+
+    ballPredDirectKernel<<<perSimConfig.gridDim,
+        perSimConfig.blockDim, 0, stream>>>(
+        d_state, d_bpPosBT, d_bpVelBT, frameskip, d_dones);
+    CUDA_CHECK(cudaGetLastError());
+
+    packBallPredKernel<<<perAgentConfig.gridDim,
+        perAgentConfig.blockDim, 0, stream>>>(
+        d_state, d_bpPosBT, d_bpVelBT,
+        d_transitionBallPred, nSim, nCars, invertOrange, normalize, d_dones);
     CUDA_CHECK(cudaGetLastError());
 }
 
 DLManagedTensor* EnvIO::getBallPredTensor()
 {
     return makeFloatTensor(d_ballPred, ballPredShape, 3);
+}
+
+DLManagedTensor* EnvIO::getTransitionBallPredTensor()
+{
+    ensureBallPredAllocated();
+    return makeFloatTensor(d_transitionBallPred, ballPredShape, 3);
 }
 
 void EnvIO::packState(GameState* d_gameState, const bool* resetMask)

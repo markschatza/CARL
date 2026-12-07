@@ -11,8 +11,12 @@ constexpr float BP_SIDE_X = 4096.f;
 constexpr float BP_BACK_Y = 5120.f;
 constexpr float BP_CEIL_Z = 2044.f;
 constexpr float BP_CORNER_SUM = 8064.f;
-constexpr float BP_GOAL_HALF_WIDTH = 900.f;
-constexpr float BP_GOAL_HEIGHT = 648.f;
+constexpr float BP_GOAL_CORNER_X = 800.f;
+constexpr float BP_GOAL_CORNER_Z = 544.f;
+constexpr float BP_GOAL_HALF_WIDTH = 896.f;
+constexpr float BP_GOAL_HEIGHT = 640.f;
+constexpr float BP_GOAL_BEVEL = 8.f;
+constexpr float BP_GOAL_FILLET_R = 96.f;
 constexpr float BP_R_FLOOR = 256.f;
 constexpr float BP_R_CEIL = 512.f;
 
@@ -34,8 +38,56 @@ CARL_D CARL_FI void bpPushContact(
     }
 }
 
+// Compute inward 2D distance and normal to the rounded goal-opening cross-section in (ax, z).
+CARL_D CARL_FI void bpGoalMouthProfile(
+    float ax,
+    float z,
+    float sx,
+    float shrink,
+    float& outDist,
+    Vec3& outNormal,
+    float& outEdgeX,
+    float& outEdgeZ)
+{
+    const float gw = BP_GOAL_HALF_WIDTH + BP_GOAL_BEVEL - shrink;
+    const float gh = BP_GOAL_HEIGHT + BP_GOAL_BEVEL - shrink;
+    if (ax > BP_GOAL_CORNER_X && z > BP_GOAL_CORNER_Z)
+    {
+        const float cornerR = BP_GOAL_FILLET_R + BP_GOAL_BEVEL - shrink;
+        const float ux = ax - BP_GOAL_CORNER_X;
+        const float uz = z - BP_GOAL_CORNER_Z;
+        const float r = sqrtf(ux * ux + uz * uz);
+        if (r > 1e-4f)
+        {
+            const float inv = 1.f / r;
+            outDist = cornerR - r;
+            outNormal = { -sx * ux * inv, 0.f, -uz * inv };
+            outEdgeX = sx * (BP_GOAL_CORNER_X + cornerR * ux * inv);
+            outEdgeZ = BP_GOAL_CORNER_Z + cornerR * uz * inv;
+            return;
+        }
+    }
+
+    const float dx = gw - ax;
+    const float dz = gh - z;
+    if (dx < dz)
+    {
+        outDist = dx;
+        outNormal = { -sx, 0.f, 0.f };
+        outEdgeX = sx * gw;
+        outEdgeZ = z;
+    }
+    else
+    {
+        outDist = dz;
+        outNormal = { 0.f, 0.f, -1.f };
+        outEdgeX = ax * sx;
+        outEdgeZ = gh;
+    }
+}
+
 // Register-only analytic Soccar SDF matching floor/walls/ceiling, 45-degree corners,
-// floor (R=256) / ceiling (R=512) fillets, and finite goal posts / crossbar.
+// floor (R=256) / ceiling (R=512) fillets, and chamfered rounded goal mouth / tunnel.
 CARL_D CARL_FI int gatherAnalyticSoccarContacts(
     BallArenaContact* contacts,
     const Vec3& center)
@@ -45,7 +97,13 @@ CARL_D CARL_FI int gatherAnalyticSoccarContacts(
     const float ay = fabsf(center.y);
     const float sx = center.x >= 0.f ? 1.f : -1.f;
     const float sy = center.y >= 0.f ? 1.f : -1.f;
-    const bool inGoalOpening = (ax < BP_GOAL_HALF_WIDTH) && (center.z < BP_GOAL_HEIGHT);
+
+    float mouthDistOuter = 0.f;
+    Vec3 mouthNormalOuter = Vec3::zero();
+    float rimX = center.x;
+    float rimZ = center.z;
+    bpGoalMouthProfile(ax, center.z, sx, 0.f, mouthDistOuter, mouthNormalOuter, rimX, rimZ);
+    const bool inGoalOpening = mouthDistOuter > 0.f;
 
     const float distSide = BP_SIDE_X - ax;
     const float distBack = inGoalOpening ? 1e6f : (BP_BACK_Y - ay);
@@ -98,36 +156,50 @@ CARL_D CARL_FI int gatherAnalyticSoccarContacts(
         bpPushContact(contacts, count, center, { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }, BALL_COLLISION_RADIUS - distCorner);
     }
 
-    if (ay > (BP_BACK_Y - BALL_COLLISION_RADIUS - BALL_ARENA_CONTACT_BREAK))
+    if ((inGoalOpening || ay > BP_BACK_Y)
+        && ay > (BP_BACK_Y - BALL_COLLISION_RADIUS - BALL_ARENA_CONTACT_BREAK)
+        && ax < (BP_GOAL_HALF_WIDTH + BP_GOAL_BEVEL + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK)
+        && center.z < (BP_GOAL_HEIGHT + BP_GOAL_BEVEL + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK))
     {
-        if (inGoalOpening)
+        const float u = ay - BP_BACK_Y;
+        const float v = mouthDistOuter;
+        if (u >= BP_GOAL_BEVEL)
         {
-            if (ay <= BP_BACK_Y)
+            bpPushContact(
+                contacts,
+                count,
+                center,
+                mouthNormalOuter,
+                BALL_COLLISION_RADIUS - (v - BP_GOAL_BEVEL));
+        }
+        else
+        {
+            const float t = fminf(fmaxf(0.5f * (u + v), 0.f), BP_GOAL_BEVEL);
+            if (t > 0.f && t < BP_GOAL_BEVEL)
             {
-                // Approaching goal mouth from field: closest point on post or crossbar rim at |y| = BP_BACK_Y.
-                const float dx = BP_GOAL_HALF_WIDTH - ax;
-                const float dz = BP_GOAL_HEIGHT - center.z;
-                const Vec3 cp = dx < dz
-                    ? Vec3{ sx * BP_GOAL_HALF_WIDTH, sy * BP_BACK_Y, center.z }
-                    : Vec3{ center.x, sy * BP_BACK_Y, BP_GOAL_HEIGHT };
-                const Vec3 diff = center - cp;
-                const float dist = diff.len();
-                if (dist > 1e-4f)
-                {
-                    bpPushContact(contacts, count, center, diff * (1.f / dist), BALL_COLLISION_RADIUS - dist);
-                }
+                const Vec3 chamferNormal = {
+                    mouthNormalOuter.x * SQRT_1_2,
+                    -sy * SQRT_1_2,
+                    mouthNormalOuter.z * SQRT_1_2,
+                };
+                const float chamferDist = (v - u) * SQRT_1_2;
+                bpPushContact(contacts, count, center, chamferNormal, BALL_COLLISION_RADIUS - chamferDist);
             }
             else
             {
-                bpPushContact(contacts, count, center, { -sx, 0.f, 0.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HALF_WIDTH - ax));
-                bpPushContact(contacts, count, center, { 0.f, 0.f, -1.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HEIGHT - center.z));
+                const float du = u - t;
+                const float dv = v - t;
+                const float dist = sqrtf(du * du + dv * dv);
+                if (dist > 1e-4f)
+                {
+                    const Vec3 rimNormal = Vec3{
+                        mouthNormalOuter.x * dv,
+                        sy * du,
+                        mouthNormalOuter.z * dv,
+                    } * (1.f / dist);
+                    bpPushContact(contacts, count, center, rimNormal, BALL_COLLISION_RADIUS - dist);
+                }
             }
-        }
-        else if (ay > BP_BACK_Y && ax < (BP_GOAL_HALF_WIDTH + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK)
-                 && center.z < (BP_GOAL_HEIGHT + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK))
-        {
-            bpPushContact(contacts, count, center, { -sx, 0.f, 0.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HALF_WIDTH - ax));
-            bpPushContact(contacts, count, center, { 0.f, 0.f, -1.f }, BALL_COLLISION_RADIUS - (BP_GOAL_HEIGHT - center.z));
         }
     }
 

@@ -772,6 +772,10 @@ public:
 
     py::object getTransitionBallPrediction()
     {
+        if (!ballPrediction)
+        {
+            throw py::value_error("ball_prediction must be enabled to read transition ball predictions");
+        }
         return tensorToCapsule(io.getTransitionBallPredTensor());
     }
 

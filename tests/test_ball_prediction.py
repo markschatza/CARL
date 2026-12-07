@@ -32,6 +32,8 @@ class BallPredictionTests(unittest.TestCase):
         env_on = self.make_env(n_sim=4, ball_prediction=True)
         self.assertEqual(env_off.single_observation_space.shape, (144,))
         self.assertEqual(env_on.single_observation_space.shape, (174,))
+        with self.assertRaises(ValueError):
+            _ = env_off._env.get_transition_ball_prediction()
 
         obs_off = env_off.reset()
         obs_on = env_on.reset()
@@ -168,48 +170,65 @@ class BallPredictionTests(unittest.TestCase):
         torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-4)
 
     def test_crossbar_bounce_and_goal_freeze_threshold(self):
-        env = self.make_env(n_sim=3, ball_prediction=True)
+        env = self.make_env(n_sim=4, ball_prediction=True)
         env.reset()
         car_pos = torch.tensor(
             [[[3500.0, -4500.0, 17.0], [-3500.0, 4500.0, 17.0]]],
             device=env.device,
-        ).repeat(3, 1, 1)
+        ).repeat(4, 1, 1)
         car_rot = torch.tensor(
             [[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]]],
             device=env.device,
-        ).repeat(3, 1, 1)
-        zeros = torch.zeros((3, 2, 3), device=env.device)
-        demoed = torch.ones((3, 2), device=env.device, dtype=torch.bool)
+        ).repeat(4, 1, 1)
+        zeros = torch.zeros((4, 2, 3), device=env.device)
+        demoed = torch.ones((4, 2), device=env.device, dtype=torch.bool)
         env.set_car(car_pos, car_rot, zeros, zeros, demoed)
 
         # 0: crossbar bounce (4900 -> hits crossbar at 5120, bounces back into field)
-        # 1: inside goal mouth below detectGoal() threshold (5214 <= 5215.5) -> not frozen
-        # 2: scored past detectGoal() threshold (5216 > 5215.5) -> frozen
+        # 1: crossbar bevel clip (400, 4900, 575) -> stays in play across 8 steps (no false goal forecast)
+        # 2: inside goal mouth below detectGoal() threshold (5214 <= 5215.5) -> not frozen
+        # 3: scored past detectGoal() threshold (5216 > 5215.5) -> frozen
         obs0 = env.set_ball(
-            torch.tensor([[0.0, 4900.0, 635.0], [0.0, 5214.0, 200.0], [0.0, 5216.0, 200.0]], device=env.device),
-            torch.tensor([[0.0, 1800.0, 0.0], [0.0, -800.0, 0.0], [0.0, 500.0, 0.0]], device=env.device),
-            torch.zeros((3, 3), device=env.device),
+            torch.tensor([
+                [0.0, 4900.0, 635.0],
+                [400.0, 4900.0, 575.0],
+                [0.0, 5214.0, 200.0],
+                [0.0, 5216.0, 200.0],
+            ], device=env.device),
+            torch.tensor([
+                [0.0, 1800.0, 0.0],
+                [0.0, 1800.0, 0.0],
+                [0.0, -800.0, 0.0],
+                [0.0, 500.0, 0.0],
+            ], device=env.device),
+            torch.zeros((4, 3), device=env.device),
         )
-        pred0 = obs0.ball_prediction.view(3, 2, carl.BALL_PRED_COUNT, 6).clone()
+        pred0 = obs0.ball_prediction.view(4, 2, carl.BALL_PRED_COUNT, 6).clone()
 
-        # Sim 2 is frozen at step 0 threshold.
-        self.assertTrue(torch.allclose(pred0[2, 0, :, :3], obs0[4:5, :3].expand(5, 3), atol=1e-6))
-        self.assertTrue(torch.allclose(pred0[2, 0, :, 3:], torch.zeros((5, 3), device=env.device), atol=1e-6))
-        # Sim 1 is NOT frozen (moves toward y < 5214).
-        self.assertLess(pred0[1, 0, 0, 1].item(), obs0[2, 1].item())
+        # Sim 3 is frozen at step 0 threshold.
+        self.assertTrue(torch.allclose(pred0[3, 0, :, :3], obs0[6:7, :3].expand(5, 3), atol=1e-6))
+        self.assertTrue(torch.allclose(pred0[3, 0, :, 3:], torch.zeros((5, 3), device=env.device), atol=1e-6))
+        # Sim 2 is NOT frozen (moves toward y < 5214).
+        self.assertLess(pred0[2, 0, 0, 1].item(), obs0[4, 1].item())
+        # Sim 1 (400, 4900, 575) does NOT falsely predict a scored goal past y=5215.5 at h=8.
+        goal_y_norm = (5124.25 + 91.25) / 6000.0
+        self.assertLess(pred0[1, 0, 1, 1].item(), goal_y_norm)
 
-        zero_actions = torch.zeros((6, 7), device=env.device, dtype=torch.int32)
-        for step in range(1, 5):
+        zero_actions = torch.zeros((8, 7), device=env.device, dtype=torch.int32)
+        for step in range(1, 9):
             obs, _, term, trunc, _ = env.step(zero_actions)
-            self.assertFalse(term[:4].any().item())
+            self.assertFalse(term[:6].any().item())
             self.assertFalse(trunc.any().item())
-        # Sim 0 bounces back off crossbar (not into goal); Sim 1 (exited before 5215.5) matches actual sim step 4 exactly.
-        actual_pv = obs[:4, :6].view(2, 2, 6)
-        self.assertLess(pred0[0, 0, 0, 1].item(), 5120.0 / 6000.0)
-        self.assertLess(pred0[0, 0, 0, 4].item(), 0.0)
-        self.assertLess(actual_pv[0, 0, 4].item(), 0.0)
-        torch.testing.assert_close(pred0[0, :, 0, :3], actual_pv[0, :, :3], rtol=0.05, atol=0.05)
-        torch.testing.assert_close(pred0[1, :, 0, :], actual_pv[1], rtol=1e-4, atol=1e-4)
+            if step == 4:
+                actual_4 = obs[:6, :6].view(3, 2, 6)
+                self.assertLess(pred0[0, 0, 0, 1].item(), 5120.0 / 6000.0)
+                self.assertLess(pred0[0, 0, 0, 4].item(), 0.0)
+                self.assertLess(actual_4[0, 0, 4].item(), 0.0)
+                torch.testing.assert_close(pred0[0, :, 0, :3], actual_4[0, :, :3], rtol=0.05, atol=0.05)
+                torch.testing.assert_close(pred0[2, :, 0, :], actual_4[2], rtol=1e-4, atol=1e-4)
+        # Sim 1 stays below goal line at step 8 matching simulator behavior.
+        self.assertLess(obs[2, 1].item(), goal_y_norm)
+        torch.testing.assert_close(pred0[1, :, 1, :3], obs[2:4, :3], rtol=0.05, atol=0.05)
 
     def test_action_mask_views_custom_reward_and_final_obs(self):
         for prev in (False, True):
@@ -251,8 +270,12 @@ class BallPredictionTests(unittest.TestCase):
                         _ = obs_on.ego_previous_controls
 
         # Custom reward comparing current_observation - previous_observation + final_obs in both modes.
+        done_seen = []
+
         def shape_diff_reward(ctx):
             diff = ctx.current_observation - ctx.previous_observation
+            if ctx.events.done.any().item():
+                done_seen.append(ctx.current_observation.clone())
             return diff[..., :3].norm(dim=-1).view(ctx.actions.shape[:2])
 
         for defer in (False, True):
@@ -289,6 +312,7 @@ class BallPredictionTests(unittest.TestCase):
                 self.assertEqual(obs.shape, (4, 174))
                 self.assertEqual(info["final_obs"].shape, (4, 174))
                 self.assertGreater(info["final_obs"].ball_prediction.abs().max().item(), 0.0)
+                torch.testing.assert_close(done_seen[-1], info["final_obs"], rtol=0, atol=0)
                 env.close()
 
 

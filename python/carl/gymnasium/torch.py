@@ -136,6 +136,7 @@ class CARLTorchVectorEnv(VectorEnv):
         self.ball_prediction = bool(ball_prediction)
         self._state: CarlState | None = None
         self._observation: CARLObservation | None = None
+        self._cached_ball_pred: th.Tensor | None = None
 
         self._env = carl.Env(
             n_sim=n_sim,
@@ -228,10 +229,16 @@ class CARLTorchVectorEnv(VectorEnv):
 
     def _observe(self) -> CARLObservation:
         if self.ball_prediction:
-            bp = self._tensor(self._env.get_ball_prediction(), copy=False).view(
-                self.n_envs, carl.BALL_PRED_DIM
-            )
-            self._sync()
+            cached = self._cached_ball_pred
+            self._cached_ball_pred = None
+            if cached is not None:
+                self._sync()
+                bp = cached
+            else:
+                bp = self._tensor(self._env.get_ball_prediction(), copy=False).view(
+                    self.n_envs, carl.BALL_PRED_DIM
+                )
+                self._sync()
             obs = self._tensor(self._env.get_obs(), copy=False).view(
                 self.n_envs, self._env.obs_dim
             )
@@ -423,12 +430,19 @@ class CARLTorchVectorEnv(VectorEnv):
                 self.n_envs, carl.BALL_PRED_DIM
             )
             self._sync()
-            current_raw = th.cat((
-                self._tensor(self._env.get_obs(), copy=False).view(
-                    self.n_envs, self._env.obs_dim
-                ),
-                bp,
-            ), dim=-1)
+            cur_base = self._tensor(self._env.get_obs(), copy=False).view(
+                self.n_envs, self._env.obs_dim
+            )
+            current_raw = th.cat((cur_base, bp), dim=-1)
+            can_reuse = (
+                self.reset_state_provider is None
+                or (not self.masked_resets and not done.any().item())
+            )
+            self._cached_ball_pred = bp.clone() if can_reuse else None
+            if done.any().item():
+                term_obs = self._transition_observation()
+                done_mask = self._per_car(done)[:, None]
+                current_raw = th.where(done_mask, term_obs, current_raw)
         else:
             current_raw = self._tensor(self._env.get_obs()).view(
                 self.n_envs,
@@ -481,6 +495,7 @@ class CARLTorchVectorEnv(VectorEnv):
         if options:
             raise NotImplementedError("CARL reset options are not supported")
 
+        self._cached_ball_pred = None
         self._sync()
         self._env.reset()
         self._apply_reset_state(th.ones(self.n_sim, dtype=th.bool, device=self.device))
@@ -496,6 +511,7 @@ class CARLTorchVectorEnv(VectorEnv):
         simulation_indices: th.Tensor | None = None,
     ) -> th.Tensor:
         self._check_open()
+        self._cached_ball_pred = None
         self._sync()
         self._env.set_ball(
             position.contiguous(),
@@ -521,6 +537,7 @@ class CARLTorchVectorEnv(VectorEnv):
         simulation_indices: th.Tensor | None = None,
     ) -> th.Tensor:
         self._check_open()
+        self._cached_ball_pred = None
         self._sync()
         self._env.set_car(
             position.contiguous(),

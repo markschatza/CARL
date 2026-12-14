@@ -55,6 +55,7 @@ private:
     int*   d_transitionEpisodeTicks = nullptr;
     bool*  d_overtime = nullptr;
     bool*  d_transitionOvertime = nullptr;
+    bool*  d_transitionCarTouches = nullptr;
 
     DiscreteControls* d_actions = nullptr;
     ContinuousControls* d_continuousActions = nullptr;
@@ -85,6 +86,7 @@ private:
     int64_t actShape[3];
     int64_t rewardShape[1];
     int64_t doneShape[1];
+    int64_t carTouchShape[2];
 
     void ensureBallPredAllocated();
     void ensureHoopsCacheAllocated(int maxTick);
@@ -140,7 +142,8 @@ public:
 
     // Pack state into observation buffer
     void packObs(GameState* d_state, const bool* resetMask = nullptr);
-    void packTransitionObs(GameState* d_state);
+    void packTransitionObs(GameState* d_state, const bool* mask = nullptr);
+    void ensureBallPredReady(int frameskip);
     void packBallPred(
         GameState* d_state,
         ArenaMesh* d_arena,
@@ -162,7 +165,7 @@ public:
     void packTransitionState(GameState* d_state, int touchWindow);
 
     // Pack rewards and dones
-    void packRewardsDones(GameState* d_state);
+    void packRewardsDones(GameState* d_state, int touchWindow = 1);
     void packRawMatchState(GameState* d_state, const bool* resetMask = nullptr);
 
     // DLPack accessors (caller owns the capsule)
@@ -181,6 +184,9 @@ public:
     DLManagedTensor* getTransitionEpisodeTicksTensor();
     DLManagedTensor* getOvertimeTensor();
     DLManagedTensor* getTransitionOvertimeTensor();
+    DLManagedTensor* getTransitionCarTouchesTensor();
+
+    const bool* getDones() const { return d_dones; }
 
     // Copy external actions into internal buffer
     void setActions(const int32_t* src);
@@ -201,7 +207,9 @@ public:
         const int64_t* simulationIndices = nullptr,
         int nSelected = -1,
         const bool* resetMask = nullptr,
-        bool primeContacts = true);
+        bool primeContacts = true,
+        const int64_t* sourceIndices = nullptr,
+        int bankSize = -1);
 
     void primeRestoredContacts(GameState* d_state,
         const int64_t* simulationIndices, int nSelected, const bool* resetMask);
@@ -220,11 +228,14 @@ public:
         const float* internalState = nullptr,
         const int64_t* simulationIndices = nullptr,
         int nSelected = -1,
-        const bool* resetMask = nullptr);
+        const bool* resetMask = nullptr,
+        const int64_t* sourceIndices = nullptr,
+        int bankSize = -1);
     void setMatchState(GameState* d_state, const int32_t* blueScore,
         const int32_t* orangeScore, const int32_t* episodeTicks,
         const int64_t* simulationIndices = nullptr, int nSelected = -1,
-        const bool* resetMask = nullptr);
+        const bool* resetMask = nullptr,
+        const int64_t* sourceIndices = nullptr, int bankSize = -1);
     void resetBoostPads(GameState* d_state,
         const int64_t* simulationIndices = nullptr, int nSelected = -1,
         const bool* resetMask = nullptr);

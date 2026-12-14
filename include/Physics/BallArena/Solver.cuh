@@ -220,7 +220,6 @@ CARL_D CARL_FI void solveBallArenaContacts(
         || count != 1
         || contacts[0].normal.z < 0.999f;
 
-    #pragma unroll
     for (int i = 0; i < count; i++)
     {
         const Vec3 relPos = contacts[i].relPos;
@@ -242,7 +241,6 @@ CARL_D CARL_FI void solveBallArenaContacts(
     // Resolve penetration separately for each contact
     for (int iter = 0; iter < CAR_SOLVER_ITERS; iter++)
     {
-        #pragma unroll
         for (int i = 0; i < count; i++)
         {
             resolveBallArenaSplit(body, splitRows[i], ballInvInertia);

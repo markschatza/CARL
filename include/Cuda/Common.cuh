@@ -44,6 +44,7 @@
 #define CARL_C  __constant__
 #define CARL_HD CARL_H CARL_D
 #define CARL_FI __forceinline__
+#define CARL_NI __noinline__ inline
 
 #ifdef CARL_USE_HIP
 #define CARL_CONSTEXPR constexpr

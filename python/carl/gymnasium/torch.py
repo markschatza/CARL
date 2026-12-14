@@ -127,6 +127,9 @@ class CARLTorchVectorEnv(VectorEnv):
         discrete_actions:         bool = False,
         capture_ball_touches:     bool = False,
         capture_events:           bool = False,
+        pack_state:               bool = True,
+        transition_obs_done_only: bool = False,
+        track_episode_reports:    bool = True,
     ) -> None:
         super().__init__()
 
@@ -156,6 +159,7 @@ class CARLTorchVectorEnv(VectorEnv):
                 raise ValueError("surface-qualified touches require capture_ball_touches=True")
         self.masked_resets = masked_resets
         self.defer_episode_reporting = defer_episode_reporting
+        self._track_episode_reports = track_episode_reports
         self._episode_reports: list[tuple[th.Tensor, th.Tensor, th.Tensor]] = []
         self.discrete_actions = discrete_actions
         self.capture_ball_touches = capture_ball_touches
@@ -165,6 +169,12 @@ class CARLTorchVectorEnv(VectorEnv):
         self._state: CarlState | None = None
         self._observation: CARLObservation | None = None
         self._cached_ball_pred: th.Tensor | None = None
+
+        needs_state = bool(self.reward_funcs) or (
+            termination_manager is not None and termination_manager.runtime.pack.needs_state
+        )
+        effective_pack_state = pack_state or needs_state
+        effective_done_only = transition_obs_done_only and not self.reward_funcs
 
         self._env = carl.Env(
             n_sim=n_sim,
@@ -181,6 +191,8 @@ class CARLTorchVectorEnv(VectorEnv):
             ball_prediction=self.ball_prediction,
             game_mode=game_mode,
             ball_prediction_ticks=ball_prediction_ticks,
+            pack_state=effective_pack_state,
+            transition_obs_done_only=effective_done_only,
         )
         self.game_mode = self._env.game_mode
         self.num_boost_pads = self._env.num_boost_pads
@@ -191,6 +203,25 @@ class CARLTorchVectorEnv(VectorEnv):
             else carl.OBS_POSITION_SCALE
         )
         self._stream = th.cuda.ExternalStream(self._env.stream, device=self.device)
+        self._to_carl_event = th.cuda.Event()
+        self._from_carl_event = th.cuda.Event()
+
+        self._obs_view = th.from_dlpack(self._env.get_obs())
+        self._transition_obs_view = th.from_dlpack(self._env.get_transition_obs())
+        self._rewards_view = th.from_dlpack(self._env.get_rewards())
+        self._dones_view = th.from_dlpack(self._env.get_dones())
+        self._transition_score_diff_view = th.from_dlpack(
+            self._env.get_transition_score_difference()
+        )
+        self._transition_episode_ticks_view = th.from_dlpack(
+            self._env.get_transition_episode_ticks()
+        )
+        self._transition_overtime_view = th.from_dlpack(
+            self._env.get_transition_overtime()
+        )
+        self._transition_car_touches_view = th.from_dlpack(
+            self._env.get_transition_car_touches()
+        )
         self._env.max_ticks = max_ticks
         self._env.overtime_timeout_ticks = _ticks(
             overtime_timeout_ticks, overtime_timeout_seconds, REGULATION_TICKS
@@ -246,13 +277,28 @@ class CARLTorchVectorEnv(VectorEnv):
         if self.closed:
             raise RuntimeError("Environment is closed")
 
-    def _sync(self) -> None:
+    def _wait_current(self) -> None:
         if self._synchronize:
             th.cuda.synchronize(self.device)
         else:
             current = th.cuda.current_stream(self.device)
-            self._stream.wait_stream(current)
-            current.wait_stream(self._stream)
+            self._to_carl_event.record(current)
+            self._stream.wait_event(self._to_carl_event)
+
+    def _wait_carl(self) -> None:
+        if self._synchronize:
+            th.cuda.synchronize(self.device)
+        else:
+            current = th.cuda.current_stream(self.device)
+            self._from_carl_event.record(self._stream)
+            current.wait_event(self._from_carl_event)
+
+    def _sync(self) -> None:
+        if self._synchronize:
+            th.cuda.synchronize(self.device)
+        else:
+            self._wait_current()
+            self._wait_carl()
 
     def _tensor(
         self,
@@ -264,6 +310,10 @@ class CARLTorchVectorEnv(VectorEnv):
         should_copy = self._copy_outputs if copy is None else copy
         return x.clone() if should_copy else x
 
+    def _view(self, tensor: th.Tensor, *, copy: bool | None = None) -> th.Tensor:
+        should_copy = self._copy_outputs if copy is None else copy
+        return tensor.clone() if should_copy else tensor
+
     def _carl_state(self, capsule: object) -> CarlState:
         return CarlState.from_raw(
             self._tensor(capsule, copy=True),
@@ -272,29 +322,31 @@ class CARLTorchVectorEnv(VectorEnv):
             self._team_sign,
         )
 
-    def _observe(self) -> CARLObservation:
+    def _observe(self, *, sync: bool = True) -> CARLObservation:
         if self.ball_prediction:
             cached = self._cached_ball_pred
             self._cached_ball_pred = None
             if cached is not None:
-                self._sync()
+                if sync:
+                    self._wait_carl()
                 bp = cached
             else:
                 bp = self._tensor(self._env.get_ball_prediction(), copy=False).view(
                     self.n_envs, carl.BALL_PRED_DIM
                 )
-                self._sync()
-            self._env.events.acquire(th.cuda.current_stream(self.device).cuda_stream)
-            obs = self._tensor(self._env.get_obs(), copy=False).view(
+                self._wait_carl()
+            if self.capture_events or self.capture_ball_touches:
+                self._env.events.acquire(th.cuda.current_stream(self.device).cuda_stream)
+            obs = self._view(self._obs_view, copy=False).view(
                 self.n_envs, self._env.obs_dim
             )
             obs = th.cat((obs, bp), dim=-1)
         else:
-            self._sync()
-            self._env.events.acquire(th.cuda.current_stream(self.device).cuda_stream)
-            obs = self._tensor(self._env.get_obs()).view(
-                self.n_envs, self._env.obs_dim
-            )
+            if sync:
+                self._wait_carl()
+            if self.capture_events or self.capture_ball_touches:
+                self._env.events.acquire(th.cuda.current_stream(self.device).cuda_stream)
+            obs = self._view(self._obs_view).view(self.n_envs, self._env.obs_dim)
         observation = CARLObservation.from_tensor(
             obs, self.n_cars, n_boost_pads=self.num_boost_pads
         )
@@ -308,36 +360,34 @@ class CARLTorchVectorEnv(VectorEnv):
             bp = self._tensor(self._env.get_transition_ball_prediction(), copy=False).view(
                 self.n_envs, carl.BALL_PRED_DIM
             )
-            self._sync()
-            obs = self._tensor(self._env.get_transition_obs(), copy=False).view(
+            self._wait_carl()
+            obs = self._view(self._transition_obs_view, copy=False).view(
                 self.n_envs, self._env.obs_dim
             )
             obs = th.cat((obs, bp), dim=-1)
         else:
-            obs = self._tensor(self._env.get_transition_obs()).view(
+            obs = self._view(self._transition_obs_view).view(
                 self.n_envs, self._env.obs_dim
             )
         return CARLObservation.from_tensor(
             obs, self.n_cars, n_boost_pads=self.num_boost_pads
         )
 
-    def _apply_reset_state(self, reset_mask: th.Tensor) -> None:
+    def _apply_reset_state(self, reset_mask: th.Tensor) -> bool:
         if self.reset_state_provider is None:
-            return
+            return False
 
         if not self.masked_resets and not reset_mask.any():
-            return
+            return False
 
         state = self.reset_state_provider(reset_mask)
         if state is None:
-            return
+            return False
 
         if isinstance(state, CARLResetState):
-            self._apply_typed_reset_state(state, reset_mask)
+            return self._apply_typed_reset_state(state, reset_mask)
 
-            return
-
-        self._apply_mapping_reset_state(state, reset_mask)
+        return self._apply_mapping_reset_state(state, reset_mask)
 
     def _reset_selection(self, mask: th.Tensor, eligible: th.Tensor) -> th.Tensor:
         if (mask.shape != (self.n_sim,) or mask.dtype != th.bool
@@ -348,7 +398,7 @@ class CARLTorchVectorEnv(VectorEnv):
 
     def _apply_mapping_reset_state(
         self, state: Mapping[str, th.Tensor], reset_mask: th.Tensor,
-    ) -> None:
+    ) -> bool:
         indices = None
         mask = None
 
@@ -366,9 +416,14 @@ class CARLTorchVectorEnv(VectorEnv):
                 indices = reset_mask.nonzero(as_tuple=True)[0]
 
             if not indices.numel():
-                return
+                return False
 
             indices = indices.contiguous()
+
+        source_indices = (
+            state["source_indices"].contiguous()
+            if "source_indices" in state else None
+        )
 
         self._env.apply_reset_state(
             state["ball_position"].contiguous(),
@@ -398,20 +453,22 @@ class CARLTorchVectorEnv(VectorEnv):
             ),
             simulation_indices=indices,
             reset_mask=mask,
+            source_indices=source_indices,
         )
+        return True
 
     def _apply_typed_reset_state(
         self,
         state:      CARLResetState,
         reset_mask: th.Tensor,
-    ) -> None:
+    ) -> bool:
         masked = state.reset_mask is not None
         if self.masked_resets and not masked:
             raise ValueError("masked reset providers must supply reset_mask")
 
         state.validate(reset_mask, self.n_cars)
         if not masked and not state.simulation_indices.numel():
-            return
+            return False
 
         ball, cars = state.physical(getattr(self, "_position_scale", None))
         rotation = _forward_up_to_quat(
@@ -443,6 +500,7 @@ class CARLTorchVectorEnv(VectorEnv):
             simulation_indices=indices,
             reset_mask=mask,
         )
+        return True
 
     def _clear_sim_stats(self, mask: th.Tensor | None = None) -> None:
         if mask is None:
@@ -462,7 +520,14 @@ class CARLTorchVectorEnv(VectorEnv):
 
     def register_reward(self, reward_function: RewardFunction) -> RewardFunction:
         self.reward_funcs.append(reward_function)
+        self._env.pack_state = True
+        self._env.transition_obs_done_only = False
         return reward_function
+
+    @property
+    def transition_car_touches(self) -> th.Tensor:
+        self._check_open()
+        return self._view(self._transition_car_touches_view)
 
     def action_mask(self, observation: th.Tensor) -> th.Tensor:
         if self.action_codec is None:
@@ -619,21 +684,22 @@ class CARLTorchVectorEnv(VectorEnv):
 
         actions = actions.view(self.n_sim, self.n_cars, action_dim)
 
-        self._sync()
+        self._wait_current()
 
         if self.discrete_actions:
             self._env.step(actions)
         else:
             self._env.step_continuous(actions)
 
-        self._sync()
+        self._wait_carl()
 
-        self._env.events.acquire(th.cuda.current_stream(self.device).cuda_stream)
-        score_delta = self._tensor(self._env.get_rewards())
-        sim_done = self._tensor(self._env.get_dones())
-        self._score_difference = self._tensor(self._env.get_transition_score_difference())
-        self._episode_ticks = self._tensor(self._env.get_transition_episode_ticks())
-        self._overtime = self._tensor(self._env.get_transition_overtime())
+        if self.capture_events or self.capture_ball_touches:
+            self._env.events.acquire(th.cuda.current_stream(self.device).cuda_stream)
+        score_delta = self._view(self._rewards_view)
+        sim_done = self._view(self._dones_view)
+        self._score_difference = self._view(self._transition_score_diff_view)
+        self._episode_ticks = self._view(self._transition_episode_ticks_view)
+        self._overtime = self._view(self._transition_overtime_view)
 
         sim_terminated = sim_done & score_delta.ne(0)
         sim_truncated = sim_done & ~sim_terminated
@@ -676,31 +742,34 @@ class CARLTorchVectorEnv(VectorEnv):
             reward = (score_delta[:, None] * self._team_sign).reshape(self.n_envs)
             reward_info = {}
 
+        needs_obs_sync = False
         if exercise is not None:
             self._env.reset_selected((exercise_done & ~sim_done).contiguous())
+            needs_obs_sync = True
 
         reset_mask = sim_terminated | sim_truncated
-        self._apply_reset_state(reset_mask)
+        if self._apply_reset_state(reset_mask):
+            needs_obs_sync = True
 
         if self.termination_manager is not None:
             self.termination_manager.reset(reset_mask)
 
         self._clear_sim_stats(reset_mask)
-        obs = self._observe()
+        obs = self._observe(sync=needs_obs_sync)
 
         terminated = self._per_car(sim_terminated)
         truncated = self._per_car(sim_truncated)
         done = terminated | truncated
 
-        self._episode_return += reward
-        self._episode_length += 1
-
         if self.defer_episode_reporting:
-            self._episode_reports.append((
-                self._episode_return.clone(), self._episode_length.clone(), done.clone(),
-            ))
-            self._episode_return.masked_fill_(done, 0)
-            self._episode_length.masked_fill_(done, 0)
+            if self._track_episode_reports:
+                self._episode_return += reward
+                self._episode_length += 1
+                self._episode_reports.append((
+                    self._episode_return.clone(), self._episode_length.clone(), done.clone(),
+                ))
+                self._episode_return.masked_fill_(done, 0)
+                self._episode_length.masked_fill_(done, 0)
 
             info = {
                 **reward_info,
@@ -708,6 +777,9 @@ class CARLTorchVectorEnv(VectorEnv):
                 "_final_obs": done,
             }
             return obs, reward, terminated, truncated, info
+
+        self._episode_return += reward
+        self._episode_length += 1
 
         finished = done.nonzero(as_tuple=True)[0]
         info: dict[str, Any] = {"reward": [], "length": []}
@@ -765,6 +837,14 @@ class CARLTorchVectorEnv(VectorEnv):
             return
         if hasattr(self, "_stream"):
             self._sync()
+        self._obs_view = None
+        self._transition_obs_view = None
+        self._rewards_view = None
+        self._dones_view = None
+        self._transition_score_diff_view = None
+        self._transition_episode_ticks_view = None
+        self._transition_overtime_view = None
+        self._transition_car_touches_view = None
         if hasattr(self, "_env"):
             del self._env
         self._events = None

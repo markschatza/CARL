@@ -232,12 +232,10 @@ CARL_D CARL_FI int buildLocalManifold(
 {
     int pointCount = 0;
 
-    const float offsets[4] = { 0.f, -2044.f, -SOCCAR_SIDE_WALL, -SOCCAR_SIDE_WALL };
-
     // Add contacts against the analytic arena planes
-    for (int plane = 0; plane < 4; plane++)
+    for (int plane = 0; plane < arena->numAnalyticPlanes; plane++)
     {
-        const Vec3 normal = ARENA_PLANE_NORMALS[plane];
+        const Vec3 normal = arena->planeNormals[plane];
         const Vec3 direction = pose.rot.toLocal(normal.neg());
         const Vec3 half = CAR_HALF_EX;
         const Vec3 carPos = {
@@ -246,7 +244,7 @@ CARL_D CARL_FI int buildLocalManifold(
             direction.z >= 0 ? half.z : -half.z
         };
         const Vec3 worldCar = pose.cen + pose.rot.toWorld(carPos);
-        const float dist = normal.dot(worldCar) - offsets[plane];
+        const float dist = normal.dot(worldCar) - arena->planeOffsets[plane];
 
         if (dist < CAR_CONTACT_BREAK && !hasNearbyManifoldPoint(points, pointCount, carPos))
         {

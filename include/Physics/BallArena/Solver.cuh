@@ -45,14 +45,15 @@ CARL_D CARL_FI float ballArenaRowVelocity(
 
 CARL_D CARL_FI BallArenaSolverRow makeBallArenaAxisRow(
     const Vec3& axis,
-    const Vec3& relPos)
+    const Vec3& relPos,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     BallArenaSolverRow row{};
     row.axis = axis;
     row.relCross = relPos.cross(axis);
 
     const float denom = BALL_INV_MASS
-        + BALL_INV_INERTIA * row.relCross.lenSq();
+        + ballInvInertia * row.relCross.lenSq();
         
     row.jacInv = 1.f / fmaxf(denom, 1e-8f);
     row.upper = 1e10f;
@@ -64,9 +65,10 @@ CARL_D CARL_FI BallArenaSolverRow makeBallArenaNormalRow(
     const BallArenaSolverBody& body,
     const BallArenaContact& contact,
     const Vec3& relPos,
-    bool splitCorrection)
+    bool splitCorrection,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
-    BallArenaSolverRow row = makeBallArenaAxisRow(contact.normal, relPos);
+    BallArenaSolverRow row = makeBallArenaAxisRow(contact.normal, relPos, ballInvInertia);
 
     const float relVel = ballArenaRowVelocity(row, body.vel, body.ang);
     const float restitutionVel = ballArenaRowVelocity(
@@ -101,7 +103,8 @@ CARL_D CARL_FI BallArenaSolverRow makeBallArenaNormalRow(
 CARL_D CARL_FI BallArenaSolverRow makeBallArenaFrictionRow(
     const BallArenaSolverBody& body,
     const BallArenaContact& contact,
-    const Vec3& relPos)
+    const Vec3& relPos,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     const Vec3 pointVel = body.vel + body.ang.cross(relPos);
     const float normalVel = contact.normal.dot(pointVel);
@@ -112,7 +115,7 @@ CARL_D CARL_FI BallArenaSolverRow makeBallArenaFrictionRow(
         ? tangent * rsqrtf(tangentLenSq)
         : fallbackTangent(contact.normal);
 
-    BallArenaSolverRow row = makeBallArenaAxisRow(tangent, relPos);
+    BallArenaSolverRow row = makeBallArenaAxisRow(tangent, relPos, ballInvInertia);
     const float tangentVel = ballArenaRowVelocity(row, body.vel, body.ang);
     row.rhs = -tangentVel * row.jacInv;
     row.upper = 0.f;
@@ -124,18 +127,20 @@ CARL_D CARL_FI void applyBallArenaImpulse(
     BallArenaSolverBody& body,
     const BallArenaSolverRow& row,
     float impulse,
-    bool split)
+    bool split,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     Vec3& linear = split ? body.pushVel : body.deltaVel;
     Vec3& angular = split ? body.pushAng : body.deltaAng;
 
     linear = linear + row.axis * (BALL_INV_MASS * impulse);
-    angular = angular + row.relCross * (BALL_INV_INERTIA * impulse);
+    angular = angular + row.relCross * (ballInvInertia * impulse);
 }
 
 CARL_D CARL_FI void resolveBallArenaSplit(
     BallArenaSolverBody& body,
-    BallArenaSolverRow& row)
+    BallArenaSolverRow& row,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     if (row.rhsPen == 0.f) return;
 
@@ -147,25 +152,27 @@ CARL_D CARL_FI void resolveBallArenaSplit(
         row.lower,
         row.appliedPush);
 
-    applyBallArenaImpulse(body, row, impulse, true);
+    applyBallArenaImpulse(body, row, impulse, true, ballInvInertia);
 }
 
 CARL_D CARL_FI void resolveBallArenaNormal(
     BallArenaSolverBody& body,
-    BallArenaSolverRow& row)
+    BallArenaSolverRow& row,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     const float relVel = ballArenaRowVelocity(row, body.deltaVel, body.deltaAng);
     const float impulse = solveLowerImpulse(
         row.rhs, 0.f, row.jacInv, 
         relVel, row.lower, row.applied);
 
-    applyBallArenaImpulse(body, row, impulse, false);
+    applyBallArenaImpulse(body, row, impulse, false, ballInvInertia);
 }
 
 CARL_D CARL_FI void resolveBallArenaFriction(
     BallArenaSolverBody& body,
     BallArenaSolverRow& row,
-    float maxImpulse)
+    float maxImpulse,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     const float relVel = ballArenaRowVelocity(
         row, body.deltaVel, body.deltaAng);
@@ -176,7 +183,7 @@ CARL_D CARL_FI void resolveBallArenaFriction(
         maxImpulse,
         row.applied);
 
-    applyBallArenaImpulse(body, row, impulse, false);
+    applyBallArenaImpulse(body, row, impulse, false, ballInvInertia);
 }
 
 CARL_D CARL_FI void clampBallArenaVelocity(BallArenaSolverBody& body)
@@ -194,15 +201,17 @@ CARL_D CARL_FI void clampBallArenaVelocity(BallArenaSolverBody& body)
     }
 }
 
+template <int MaxContacts = MAX_BALL_ARENA_CONTACTS>
 CARL_D CARL_FI void solveBallArenaContacts(
     BallArenaSolverBody& body,
     const BallArenaContact* contacts,
     int count,
-    bool ballWasHit)
+    bool ballWasHit,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     if (count == 0) return;
 
-    BallArenaSolverRow splitRows[MAX_BALL_ARENA_CONTACTS];
+    BallArenaSolverRow splitRows[MaxContacts];
     Vec3 totalNormal = Vec3::zero();
     float totalRadius = 0.f;
 
@@ -216,7 +225,7 @@ CARL_D CARL_FI void solveBallArenaContacts(
     {
         const Vec3 relPos = contacts[i].relPos;
 
-        splitRows[i] = makeBallArenaNormalRow(body, contacts[i], relPos, splitCorrection);
+        splitRows[i] = makeBallArenaNormalRow(body, contacts[i], relPos, splitCorrection, ballInvInertia);
         totalNormal = totalNormal + contacts[i].normal;
         totalRadius += sqrtf(relPos.lenSq());
     }
@@ -227,8 +236,8 @@ CARL_D CARL_FI void solveBallArenaContacts(
     average.relPos = average.normal * (-totalRadius / count);
     average.depth = -totalRadius / count;
 
-    auto normalRow = makeBallArenaNormalRow(body, average, average.relPos, false);
-    auto frictionRow = makeBallArenaFrictionRow(body, average, average.relPos);
+    auto normalRow = makeBallArenaNormalRow(body, average, average.relPos, false, ballInvInertia);
+    auto frictionRow = makeBallArenaFrictionRow(body, average, average.relPos, ballInvInertia);
 
     // Resolve penetration separately for each contact
     for (int iter = 0; iter < CAR_SOLVER_ITERS; iter++)
@@ -236,18 +245,18 @@ CARL_D CARL_FI void solveBallArenaContacts(
         #pragma unroll
         for (int i = 0; i < count; i++)
         {
-            resolveBallArenaSplit(body, splitRows[i]);
+            resolveBallArenaSplit(body, splitRows[i], ballInvInertia);
         }
     }
 
     for (int iter = 0; iter < CAR_SOLVER_ITERS; iter++)
     {
-        resolveBallArenaNormal(body, normalRow);
+        resolveBallArenaNormal(body, normalRow, ballInvInertia);
         const float maxImpulse = BALL_WORLD_FRICTION * normalRow.applied;
 
         if (maxImpulse > 0.f)
         {
-            resolveBallArenaFriction(body, frictionRow, maxImpulse);
+            resolveBallArenaFriction(body, frictionRow, maxImpulse, ballInvInertia);
         }
     }
 

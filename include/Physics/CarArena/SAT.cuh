@@ -131,16 +131,23 @@ CARL_D CARL_FI void writeCarTriPairResult(
 
     const TriSAT tri = loadSATContext(
         space, arena, carIdx, offset, pose.cen, pose.rot);
-    const Tri worldTri = arena->ldg(tri.triIdx);
-    const Vec3 a = worldTri.v0;
-    const Vec3 b = worldTri.v1;
-    const Vec3 c = worldTri.v2;
-
     // These planes are handled separately when building the manifold
-    const bool horizontalPlane = a.z == b.z && a.z == c.z && (a.z == 0.f || a.z == SOCCAR_CEILING);
-    const bool sideWall = a.x == b.x && a.x == c.x && fabsf(a.x) == SOCCAR_SIDE_WALL;
+    if (arena->gameMode == GAME_MODE_HOOPS)
+    {
+        if (arena->nativeMesh[tri.triIdx] < 0) return;
+    }
+    else
+    {
+        const Tri worldTri = arena->ldg(tri.triIdx);
+        const Vec3 a = worldTri.v0;
+        const Vec3 b = worldTri.v1;
+        const Vec3 c = worldTri.v2;
 
-    if (horizontalPlane || sideWall) return;
+        const bool horizontalPlane = a.z == b.z && a.z == c.z && (a.z == 0.f || a.z == SOCCAR_CEILING);
+        const bool sideWall = a.x == b.x && a.x == c.x && fabsf(a.x) == SOCCAR_SIDE_WALL;
+
+        if (horizontalPlane || sideWall) return;
+    }
 
     const SATResult sat = carTriSAT(tri);
 

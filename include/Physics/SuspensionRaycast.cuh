@@ -382,7 +382,7 @@ CARL_D CARL_FI void testBallWheels(
     RayHit best[NUM_WHEELS])
 {
     const Vec3 ballPos = Vec3::ldg(state->ball.pos[simIdx]);
-    testSphereWheels(pose, rayDir, ballPos, BALL_COLLISION_RADIUS, best);
+    testSphereWheels(pose, rayDir, ballPos, state->ballRadius(), best);
 }
 
 // --- Entry point ---

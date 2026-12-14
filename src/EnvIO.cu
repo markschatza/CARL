@@ -142,7 +142,7 @@ __global__ void packObsKernel(
     const int nAgents = state->nTotalCars;
     const int rowStart = blockIdx.x * blockDim.x;
     const int agentIdx = rowStart + threadIdx.x;
-    const int obsDim = observationDim(nCars, previousControls);
+    const int obsDim = observationDim(nCars, previousControls, state->nBoostPads);
 
     if (agentIdx < nAgents)
     {
@@ -158,7 +158,7 @@ __global__ void packObsKernel(
 
             if (normalize)
             {
-                normalizeObservations(row, nCars);
+                normalizeObservations(row, nCars, state->gameMode);
             }
         }
     }
@@ -179,7 +179,7 @@ __global__ void packStateKernel(
 
     const int rowStart = blockIdx.x * blockDim.x;
     const int simIdx = rowStart + threadIdx.x;
-    const int stateDim = packedStateDim(nCars);
+    const int stateDim = packedStateDim(nCars, state->nBoostPads);
 
     if (simIdx < nSim && (!resetMask || resetMask[simIdx]))
     {
@@ -260,6 +260,8 @@ __global__ void setBallKernel(
     };
 
     state->ball.imp[targetSimIdx] = Vec3::zero();
+    state->ball.integrationValid[targetSimIdx] = 0;
+    state->ball.hoopsLaunchTicks[targetSimIdx] = 0;
 }
 
 __global__ void setCarKernel(
@@ -442,8 +444,9 @@ __global__ void resetBoostPadsKernel(
     const int64_t target = indices ? indices[source] : source;
     if (target < 0 || target >= state->nSim) return;
 
-    const int offset = static_cast<int>(target) * NUM_BOOST_PADS;
-    for (int pad = 0; pad < NUM_BOOST_PADS; pad++)
+    const int nPads = state->nBoostPads;
+    const int offset = static_cast<int>(target) * nPads;
+    for (int pad = 0; pad < nPads; pad++)
     {
         state->boostPadCooldowns[offset + pad] = 0.f;
     }
@@ -463,7 +466,8 @@ __global__ void primeBallContactsKernel(
     const int car = static_cast<int>(target) * state->nCars + localCar;
     const bool touching = !state->cars.isDemoed[car] && sphereOBBContact(
         Vec3::ldg(state->ball.pos[target]), Vec3::ldg(state->cars.cen[car]),
-        Quat::ldg(state->cars.rot[car])).hit;
+        Quat::ldg(state->cars.rot[car]),
+        state->ballRadius(), state->carBallContactBreak()).hit;
     state->cars.ballContactTick[car] = touching ? state->laneTick(static_cast<int>(target)) : -1;
     if (localCar == 0) events.invalidate(static_cast<int>(target));
 }
@@ -489,16 +493,20 @@ EnvIO::EnvIO(
     int frameskip,
     bool captureBallTouches,
     bool captureEvents,
-    bool boostPadTimers)
+    bool boostPadTimers,
+    GameMode gameMode)
     : nSim(nSim)
     , nCars(nCars)
-    , obsDim(observationDim(nCars, previousControls))
-    , stateDim(packedStateDim(nCars))
+    , gameMode(gameMode)
+    , nBoostPads(modeNumBoostPads(gameMode))
+    , obsDim(observationDim(nCars, previousControls, nBoostPads))
+    , stateDim(packedStateDim(nCars, nBoostPads))
     , actDim(nCars * ACT_PER_CAR)
     , invertOrange(invertOrange)
     , normalize(normalize)
     , previousControls(previousControls)
     , boostPadTimers(boostPadTimers)
+    , ballPredHorizons{{ 4 * frameskip, 8 * frameskip, 15 * frameskip, 30 * frameskip, 52 * frameskip }}
     , stream(stream)
     , events(nSim, nCars, frameskip, stream, captureEvents, captureBallTouches)
 {
@@ -577,43 +585,253 @@ EnvIO::~EnvIO()
         CUDA_CHECK(cudaFree(d_bpPosBT));
         CUDA_CHECK(cudaFree(d_bpVelBT));
     }
+    freeHoopsCache();
 }
 
 void EnvIO::ensureBallPredAllocated()
 {
     if (ballPredAllocated) return;
-    const size_t bpBytes = nSim * nCars * BALL_PRED_DIM * sizeof(float);
+    const size_t bpBytes = (size_t)nSim * nCars * BALL_PRED_DIM * sizeof(float);
     CUDA_CHECK(cudaMalloc(&d_ballPred, bpBytes));
     CUDA_CHECK(cudaMalloc(&d_transitionBallPred, bpBytes));
     CUDA_CHECK(cudaMemset(d_transitionBallPred, 0, bpBytes));
-    CUDA_CHECK(cudaMalloc(&d_bpPosBT, nSim * BALL_PRED_COUNT * sizeof(Vec3)));
-    CUDA_CHECK(cudaMalloc(&d_bpVelBT, nSim * BALL_PRED_COUNT * sizeof(Vec3)));
+    CUDA_CHECK(cudaMalloc(&d_bpPosBT, (size_t)nSim * BALL_PRED_COUNT * sizeof(Vec3)));
+    CUDA_CHECK(cudaMalloc(&d_bpVelBT, (size_t)nSim * BALL_PRED_COUNT * sizeof(Vec3)));
     ballPredAllocated = true;
 }
 
-void EnvIO::packBallPred(GameState* d_state, int frameskip)
+void EnvIO::freeHoopsCache()
+{
+    if (!hoopsCacheAllocated) return;
+    CUDA_CHECK(cudaFree(d_hoopsCachePosBT));
+    CUDA_CHECK(cudaFree(d_hoopsCacheVelBT));
+    CUDA_CHECK(cudaFree(d_hoopsCacheAng));
+    CUDA_CHECK(cudaFree(d_hoopsCacheLaunch));
+    CUDA_CHECK(cudaFree(d_hoopsCacheOffset));
+    CUDA_CHECK(cudaFree(d_hoopsCacheValid));
+    CUDA_CHECK(cudaFree(d_hoopsDirtyIndices));
+    CUDA_CHECK(cudaFree(d_hoopsDirtyCount));
+    CUDA_CHECK(cudaFree(d_hoopsCacheStats));
+    d_hoopsCachePosBT = nullptr;
+    d_hoopsCacheVelBT = nullptr;
+    d_hoopsCacheAng = nullptr;
+    d_hoopsCacheLaunch = nullptr;
+    d_hoopsCacheOffset = nullptr;
+    d_hoopsCacheValid = nullptr;
+    d_hoopsDirtyIndices = nullptr;
+    d_hoopsDirtyCount = nullptr;
+    d_hoopsCacheStats = nullptr;
+    hoopsCacheLen = 0;
+    hoopsCacheMaxTick = 0;
+    hoopsCacheAllocated = false;
+}
+
+void EnvIO::ensureHoopsCacheAllocated(int maxTick)
+{
+    if (hoopsCacheAllocated && hoopsCacheMaxTick >= maxTick) return;
+    if (hoopsCacheAllocated)
+    {
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        freeHoopsCache();
+    }
+
+    hoopsCacheMaxTick = maxTick;
+    hoopsCacheLen = maxTick + HOOPS_BP_CACHE_EXTRA_TICKS;
+    const size_t totalSlots = static_cast<size_t>(hoopsCacheLen + 1) * static_cast<size_t>(nSim);
+
+    CUDA_CHECK(cudaMalloc(&d_hoopsCachePosBT, totalSlots * sizeof(Vec3)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheVelBT, totalSlots * sizeof(Vec3)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheAng, totalSlots * sizeof(Vec3)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheLaunch, totalSlots * sizeof(uint8_t)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheOffset, static_cast<size_t>(nSim) * sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheValid, static_cast<size_t>(nSim) * sizeof(uint8_t)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsDirtyIndices, static_cast<size_t>(nSim) * sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsDirtyCount, sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheStats, 2 * sizeof(unsigned long long)));
+
+    CUDA_CHECK(cudaMemsetAsync(d_hoopsCacheOffset, 0, static_cast<size_t>(nSim) * sizeof(int), stream));
+    CUDA_CHECK(cudaMemsetAsync(d_hoopsCacheValid, 0, static_cast<size_t>(nSim) * sizeof(uint8_t), stream));
+    CUDA_CHECK(cudaMemsetAsync(d_hoopsDirtyCount, 0, sizeof(int), stream));
+    CUDA_CHECK(cudaMemsetAsync(d_hoopsCacheStats, 0, 2 * sizeof(unsigned long long), stream));
+    hoopsCacheAllocated = true;
+}
+
+void EnvIO::invalidateBallPredCache(const bool* mask)
+{
+    if (!hoopsCacheAllocated) return;
+    if (!mask)
+    {
+        CUDA_CHECK(cudaMemsetAsync(d_hoopsCacheValid, 0, static_cast<size_t>(nSim) * sizeof(uint8_t), stream));
+        return;
+    }
+    const int block = 64;
+    const int grid = (nSim + block - 1) / block;
+    hoopsBallPredInvalidateKernel<<<grid, block, 0, stream>>>(d_hoopsCacheValid, nSim, mask);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void EnvIO::setHoopsBallPredCacheEnabled(bool enabled)
+{
+    if (hoopsBallPredCacheEnabled != enabled)
+    {
+        hoopsBallPredCacheEnabled = enabled;
+        invalidateBallPredCache();
+    }
+}
+
+void EnvIO::getHoopsBallPredCacheStats(uint64_t& checks, uint64_t& hits) const
+{
+    if (!hoopsCacheAllocated)
+    {
+        checks = 0;
+        hits = 0;
+        return;
+    }
+    unsigned long long hostStats[2] = { 0, 0 };
+    CUDA_CHECK(cudaMemcpyAsync(
+        hostStats, d_hoopsCacheStats, 2 * sizeof(unsigned long long),
+        cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    checks = static_cast<uint64_t>(hostStats[0]);
+    hits = static_cast<uint64_t>(hostStats[1]);
+}
+
+void EnvIO::resetHoopsBallPredCacheStats()
+{
+    if (!hoopsCacheAllocated) return;
+    CUDA_CHECK(cudaMemsetAsync(d_hoopsCacheStats, 0, 2 * sizeof(unsigned long long), stream));
+}
+
+void EnvIO::packBallPredHoopsCached(
+    GameState* d_state,
+    ArenaMesh* d_arena,
+    const BallPredHorizons& horizons,
+    float* d_out,
+    const bool* activeMask,
+    int advanceTicks)
+{
+    const int maxTick = horizons.ticks[BALL_PRED_COUNT - 1];
+    ensureHoopsCacheAllocated(maxTick);
+
+    CUDA_CHECK(cudaMemsetAsync(d_hoopsDirtyCount, 0, sizeof(int), stream));
+
+    const int block = HOOPS_BP_CACHE_BLOCK;
+    const int grid = (nSim + block - 1) / block;
+
+    hoopsBallPredCheckCacheKernel<<<grid, block, 0, stream>>>(
+        d_state,
+        d_hoopsCachePosBT, d_hoopsCacheVelBT, d_hoopsCacheAng, d_hoopsCacheLaunch,
+        d_hoopsCacheOffset, d_hoopsCacheValid,
+        d_hoopsDirtyIndices, d_hoopsDirtyCount, d_hoopsCacheStats,
+        nSim, hoopsCacheLen, maxTick, advanceTicks, activeMask);
+    CUDA_CHECK(cudaGetLastError());
+
+    const int refillBlock = 32;
+    const int refillGrid = (nSim + refillBlock - 1) / refillBlock;
+    hoopsBallPredRefillCacheKernel<<<refillGrid, refillBlock, 0, stream>>>(
+        d_state, d_arena,
+        d_hoopsCachePosBT, d_hoopsCacheVelBT, d_hoopsCacheAng, d_hoopsCacheLaunch,
+        d_hoopsCacheOffset, d_hoopsCacheValid,
+        d_hoopsDirtyIndices, d_hoopsDirtyCount,
+        nSim, hoopsCacheLen);
+    CUDA_CHECK(cudaGetLastError());
+
+    packBallPredFromCacheKernel<<<perAgentConfig.gridDim,
+        perAgentConfig.blockDim, 0, stream>>>(
+        d_state, d_hoopsCachePosBT, d_hoopsCacheVelBT, d_hoopsCacheOffset,
+        horizons, d_out, nSim, nCars, invertOrange, normalize, activeMask);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void EnvIO::setBallPredHorizons(const BallPredHorizons& horizons)
+{
+    ballPredHorizons = horizons;
+    customBallPredHorizons = true;
+    invalidateBallPredCache();
+}
+
+BallPredHorizons EnvIO::getBallPredHorizons(int frameskip) const
+{
+    if (customBallPredHorizons) return ballPredHorizons;
+    return {{ 4 * frameskip, 8 * frameskip, 15 * frameskip, 30 * frameskip, 52 * frameskip }};
+}
+
+void EnvIO::packBallPred(
+    GameState* d_state,
+    ArenaMesh* d_arena,
+    int frameskip,
+    const bool* activeMask)
 {
     ensureBallPredAllocated();
+    const BallPredHorizons horizons = getBallPredHorizons(frameskip);
 
-    ballPredDirectKernel<<<perSimConfig.gridDim,
-        perSimConfig.blockDim, 0, stream>>>(
-        d_state, d_bpPosBT, d_bpVelBT, frameskip, nullptr);
+    if (gameMode == GAME_MODE_HOOPS && hoopsBallPredCacheEnabled)
+    {
+        packBallPredHoopsCached(d_state, d_arena, horizons, d_ballPred, activeMask, 0);
+        return;
+    }
+
+    if (gameMode == GAME_MODE_HOOPS)
+    {
+        const int block = 64;
+        const int grid = (nSim + block - 1) / block;
+        ballPredHoopsKernel<<<grid, block, 0, stream>>>(
+            d_state, d_arena, d_bpPosBT, d_bpVelBT, horizons, activeMask);
+    }
+    else
+    {
+        ballPredDirectKernel<<<perSimConfig.gridDim,
+            perSimConfig.blockDim, 0, stream>>>(
+            d_state, d_bpPosBT, d_bpVelBT, horizons, activeMask);
+    }
     CUDA_CHECK(cudaGetLastError());
 
     packBallPredKernel<<<perAgentConfig.gridDim,
         perAgentConfig.blockDim, 0, stream>>>(
         d_state, d_bpPosBT, d_bpVelBT,
-        d_ballPred, nSim, nCars, invertOrange, normalize, nullptr);
+        d_ballPred, nSim, nCars, invertOrange, normalize, activeMask);
     CUDA_CHECK(cudaGetLastError());
 }
 
-void EnvIO::packTransitionBallPred(GameState* d_state, int frameskip)
+void EnvIO::copyTransitionBallPredToCurrent()
 {
     ensureBallPredAllocated();
+    const size_t bpBytes = (size_t)nSim * nCars * BALL_PRED_DIM * sizeof(float);
+    CUDA_CHECK(cudaMemcpyAsync(
+        d_ballPred, d_transitionBallPred, bpBytes,
+        cudaMemcpyDeviceToDevice, stream));
+}
 
-    ballPredDirectKernel<<<perSimConfig.gridDim,
-        perSimConfig.blockDim, 0, stream>>>(
-        d_state, d_bpPosBT, d_bpVelBT, frameskip, nullptr);
+void EnvIO::packBallPredForDones(GameState* d_state, ArenaMesh* d_arena, int frameskip)
+{
+    copyTransitionBallPredToCurrent();
+    packBallPred(d_state, d_arena, frameskip, d_dones);
+}
+
+void EnvIO::packTransitionBallPred(GameState* d_state, ArenaMesh* d_arena, int frameskip)
+{
+    ensureBallPredAllocated();
+    const BallPredHorizons horizons = getBallPredHorizons(frameskip);
+
+    if (gameMode == GAME_MODE_HOOPS && hoopsBallPredCacheEnabled)
+    {
+        packBallPredHoopsCached(d_state, d_arena, horizons, d_transitionBallPred, nullptr, frameskip);
+        return;
+    }
+
+    if (gameMode == GAME_MODE_HOOPS)
+    {
+        const int block = 64;
+        const int grid = (nSim + block - 1) / block;
+        ballPredHoopsKernel<<<grid, block, 0, stream>>>(
+            d_state, d_arena, d_bpPosBT, d_bpVelBT, horizons, nullptr);
+    }
+    else
+    {
+        ballPredDirectKernel<<<perSimConfig.gridDim,
+            perSimConfig.blockDim, 0, stream>>>(
+            d_state, d_bpPosBT, d_bpVelBT, horizons, nullptr);
+    }
     CUDA_CHECK(cudaGetLastError());
 
     packBallPredKernel<<<perAgentConfig.gridDim,

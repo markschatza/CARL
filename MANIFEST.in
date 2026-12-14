@@ -8,6 +8,7 @@ recursive-include include *.cuh *.h
 recursive-include src *.cu *.cpp
 recursive-include python *.py *.cu
 include assets/arena.obj
+include assets/hoops_arena.obj
 include tests/test_gpu.py
 global-exclude *:Zone.Identifier
 global-exclude *.so *.pyc

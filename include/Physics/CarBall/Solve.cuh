@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Cuda/Random.cuh"
 #include "Physics/Collision/Solver.cuh"
 #include "Physics/Integration.cuh"
 #include "RLConstants.cuh"
@@ -52,7 +53,8 @@ CARL_D CARL_FI BallCarRow makeBallCarRow(
     const BallCarBody& car,
     const Vec3& axis,
     const Vec3& ballOffset,
-    const Vec3& carOffset)
+    const Vec3& carOffset,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     BallCarRow row{};
     row.axis = axis;
@@ -64,7 +66,7 @@ CARL_D CARL_FI BallCarRow makeBallCarRow(
         car.rot.toLocal(carTorque) * CAR_INV_INERTIA);
 
     const float denom = BALL_INV_MASS + CAR_INV_MASS
-        + BALL_INV_INERTIA * row.ballTorque.lenSq()
+        + ballInvInertia * row.ballTorque.lenSq()
         + row.carAngular.dot(carTorque);
 
     row.jacInv = 1.f / fmaxf(denom, 1e-8f);
@@ -91,10 +93,11 @@ CARL_D CARL_FI void applyBallCarRow(
     Vec3& ballAng,
     BallCarBody& car,
     const BallCarRow& row,
-    float impulse)
+    float impulse,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     ballVel = ballVel + row.axis * (impulse * BALL_INV_MASS);
-    ballAng = ballAng + row.ballTorque * (impulse * BALL_INV_INERTIA);
+    ballAng = ballAng + row.ballTorque * (impulse * ballInvInertia);
     car.vel = car.vel - row.axis * (impulse * CAR_INV_MASS);
     car.ang = car.ang - row.carAngular * impulse;
 }
@@ -103,13 +106,15 @@ CARL_D CARL_FI BallCarConstraint makeBallCarConstraint(
     const BallCarBody& car,
     const Vec3& ballVel,
     const Vec3& ballAng,
-    const BallCarContact& contact)
+    const BallCarContact& contact,
+    float ballRadius = BALL_RADIUS,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     BallCarConstraint constraint{};
-    constraint.ballOffset = contact.normal * -BALL_RADIUS;
+    constraint.ballOffset = contact.normal * -ballRadius;
     constraint.carOffset = contact.point - car.pos;
     constraint.normal = makeBallCarRow(
-        car, contact.normal, constraint.ballOffset, constraint.carOffset);
+        car, contact.normal, constraint.ballOffset, constraint.carOffset, ballInvInertia);
 
     const float relNormal = ballCarRowVelocity(
         constraint.normal,
@@ -133,7 +138,7 @@ CARL_D CARL_FI BallCarConstraint makeBallCarConstraint(
         : fallbackTangent(contact.normal);
     constraint.friction = makeBallCarRow(
         car, tangent, constraint.ballOffset,
-        constraint.carOffset);
+        constraint.carOffset, ballInvInertia);
 
     return constraint;
 }
@@ -142,7 +147,8 @@ CARL_D CARL_FI void solveBallCarConstraint(
     Vec3& ballVel,
     Vec3& ballAng,
     BallCarBody& car,
-    BallCarConstraint& constraint)
+    BallCarConstraint& constraint,
+    float ballInvInertia = BALL_INV_INERTIA)
 {
     for (int iter = 0; iter < CAR_SOLVER_ITERS; iter++)
     {
@@ -158,7 +164,7 @@ CARL_D CARL_FI void solveBallCarConstraint(
             0.f, normal.applied);
 
         applyBallCarRow(
-            ballVel, ballAng, car, normal, normalImpulse);
+            ballVel, ballAng, car, normal, normalImpulse, ballInvInertia);
 
         BallCarRow& friction = constraint.friction;
         const float relTangent = ballCarRowVelocity(
@@ -173,7 +179,7 @@ CARL_D CARL_FI void solveBallCarConstraint(
             maxFriction, friction.applied);
 
         applyBallCarRow(
-            ballVel, ballAng, car, friction, frictionImpulse);
+            ballVel, ballAng, car, friction, frictionImpulse, ballInvInertia);
     }
 }
 
@@ -240,16 +246,21 @@ CARL_D CARL_FI void solveBallCarPair(
     Vec3 ballAng = state->ball.ang[ballIdx];
     BallCarBody car = loadBallCarBody(state, carIdx);
 
+    const float ballRadius = state->ballRadius();
+    const float ballInvInertia = state->ballInvInertia();
+    const float contactBreak = state->carBallContactBreak();
     const Vec3 preSolveCarVel = car.vel;
-    const BallCarContact contact = sphereOBBContact(ballPos, car.cen, car.rot);
+    const BallCarContact contact = sphereOBBContact(
+        ballPos, car.cen, car.rot, ballRadius, contactBreak);
     if (!contact.hit) return;
 
-    BallCarConstraint constraint = makeBallCarConstraint(car, ballVel, ballAng, contact);
+    BallCarConstraint constraint = makeBallCarConstraint(
+        car, ballVel, ballAng, contact, ballRadius, ballInvInertia);
     const bool newTouch = (touches.enabled() || events.enabled())
         && __ldg(&state->cars.ballContactTick[carIdx]) < state->laneTick(ballIdx) - 1;
 
     solveBallCarConstraint(
-        ballVel, ballAng, car, constraint);
+        ballVel, ballAng, car, constraint, ballInvInertia);
 
     state->ball.vel[ballIdx] = ballVel;
     state->ball.ang[ballIdx] = ballAng;
@@ -282,19 +293,53 @@ CARL_D CARL_FI void solveBallCarForSim(
     EventBuffer events = {})
 {
     const int ballIdx = simIdx;
-    const int carBase = simIdx * state->nCars;
-    const Vec3 ballPos = state->ball.pos[ballIdx];
-    const float maxDist = BALL_RADIUS + CAR_BALL_SOLVER_HALF_EX.len();
+    const int nCars = state->nCars;
+    const int carBase = simIdx * nCars;
+    const float maxDist = state->ballRadius() + CAR_BALL_SOLVER_HALF_EX.len();
+    const float maxDistSq = maxDist * maxDist;
 
-    // Pair solves stay serial because each car sees prior pair results
-    for (int carOffset = 0; carOffset < state->nCars; carOffset++)
+    if (nCars <= 8)
     {
-        const int carIdx = carBase + carOffset;
-        if (__ldg(&state->cars.isDemoed[carIdx])) continue;
+        int order[8];
+        for (int i = 0; i < nCars; i++) order[i] = i;
 
-        const Vec3 carCen = state->cars.cen[carIdx];
-        if ((ballPos - carCen).lenSq() > maxDist * maxDist) continue;
+        uint32_t rng = hash32((uint32_t)state->seed)
+                     ^ hash32((uint32_t)simIdx)
+                     ^ hash32((uint32_t)state->laneTick(simIdx));
+        for (int i = nCars - 1; i > 0; i--)
+        {
+            rng = hash32(rng);
+            const int j = (int)(rng % (uint32_t)(i + 1));
+            const int tmp = order[i];
+            order[i] = order[j];
+            order[j] = tmp;
+        }
 
-        solveBallCarPair(state, ballIdx, carIdx, preSolveBallVel, touches, events);
+        // Pair solves stay serial because each car sees prior pair results
+        for (int k = 0; k < nCars; k++)
+        {
+            const int carIdx = carBase + order[k];
+            if (__ldg(&state->cars.isDemoed[carIdx])) continue;
+
+            const Vec3 ballPos = state->ball.pos[ballIdx];
+            const Vec3 carCen = state->cars.cen[carIdx];
+            if ((ballPos - carCen).lenSq() > maxDistSq) continue;
+
+            solveBallCarPair(state, ballIdx, carIdx, preSolveBallVel, touches, events);
+        }
+    }
+    else
+    {
+        for (int carOffset = 0; carOffset < nCars; carOffset++)
+        {
+            const int carIdx = carBase + carOffset;
+            if (__ldg(&state->cars.isDemoed[carIdx])) continue;
+
+            const Vec3 ballPos = state->ball.pos[ballIdx];
+            const Vec3 carCen = state->cars.cen[carIdx];
+            if ((ballPos - carCen).lenSq() > maxDistSq) continue;
+
+            solveBallCarPair(state, ballIdx, carIdx, preSolveBallVel, touches, events);
+        }
     }
 }

@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstdint>
+
 #include "EnvIO.cuh"
 #include "Physics/BallArena/Contact.cuh"
 #include "Physics/BallArena/Solver.cuh"
+#include "Physics/Goals.cuh"
 #include "Physics/Observations.cuh"
 #include "RLConstants.cuh"
 #include "State/GameState.cuh"
@@ -264,7 +267,168 @@ CARL_D CARL_FI void ballOnlyTick(
                 Vec3::zero()
             };
 
-            solveBallArenaContacts(body, contacts, count, false);
+            solveBallArenaContacts<8>(body, contacts, count, false);
+
+            velBT = (body.vel - preSolveVel).lenSq() == 0.f ? preSolveBT : body.vel * .02f;
+            posBT = posBT + (body.pushVel * .02f) * PHYS_DT + velBT * PHYS_DT;
+            ang = body.ang;
+        }
+    }
+
+    const float maxVelBT = BALL_MAX_SPEED * .02f;
+    const float velSq = velBT.lenSq();
+    if (velSq > maxVelBT * maxVelBT)
+    {
+        velBT = velBT * (maxVelBT * rsqrtf(velSq));
+    }
+
+    const float angSq = ang.lenSq();
+    if (angSq > BALL_MAX_ANG_SPEED * BALL_MAX_ANG_SPEED)
+    {
+        ang = ang * (BALL_MAX_ANG_SPEED * rsqrtf(angSq));
+    }
+}
+
+constexpr int MAX_HOOPS_PRED_CONTACTS = 14;
+
+CARL_D CARL_FI bool hoopsBallNearMesh(const Vec3& pos)
+{
+    const float ax = fabsf(pos.x);
+    const float ay = fabsf(pos.y);
+
+    // Sidewall fillets (mesh_4, mesh_6): |x| >= 2510 - 98.4
+    if (ax > 2405.f) return true;
+    // Backboard fillets (mesh_5, mesh_7): |y| >= 3174 - 98.4
+    if (ay > 3070.f) return true;
+    // Corners (mesh_8..11): |x| >= 1727 - 98.4 && |y| >= 2309.5 - 98.4
+    if (ax > 1625.f && ay > 2205.f) return true;
+    // Rims & nets (mesh_0..3): |x| <= 1019 + 98.4 && |y| >= 1989 - 98.4 && z <= 398 + 98.4
+    if (ax < 1125.f && ay > 1885.f && pos.z < 505.f) return true;
+
+    return false;
+}
+
+CARL_D CARL_FI void ballOnlyTickHoops(
+    Vec3& posBT,
+    Vec3& velBT,
+    Vec3& ang,
+    int& hoopsLaunchTicks,
+    ArenaMesh* __restrict__ arena)
+{
+    bool sleeping = velBT.lenSq() == 0.f && ang.lenSq() == 0.f;
+    const Vec3 pos = posBT * 50.f;
+
+    if (sleeping && pos.x == 0.f && pos.y == 0.f)
+    {
+        if (hoopsLaunchTicks >= HOOPS_BALL_LAUNCH_TICKS)
+        {
+            velBT = { 0.f, 0.f, HOOPS_BALL_LAUNCH_VEL_Z * .02f };
+            hoopsLaunchTicks = 0;
+            sleeping = false;
+        }
+        else
+        {
+            hoopsLaunchTicks++;
+            return;
+        }
+    }
+    else
+    {
+        hoopsLaunchTicks = 0;
+    }
+
+    if (sleeping) return;
+
+    if (checkHoopsGoalScorer(pos) != 0)
+    {
+        velBT = Vec3::zero();
+        ang = Vec3::zero();
+        return;
+    }
+
+    const Vec3 dampedBT = velBT * powf(1.f - BALL_DRAG, PHYS_DT);
+    const Vec3 preSolveBT = dampedBT + (WORLD_GRAVITY * .02f) * PHYS_DT;
+
+    // Outside the 4 Hoops CMF mesh bounding regions, only floor/ceiling planes can touch.
+    if (!hoopsBallNearMesh(pos))
+    {
+        if (pos.z > 105.f && pos.z < 1715.f)
+        {
+            velBT = preSolveBT;
+            posBT = posBT + velBT * PHYS_DT;
+        }
+        else
+        {
+            BallArenaContact contacts[2];
+            int count = 0;
+            const float r = HOOPS_BALL_COLLISION_RADIUS;
+            const float cb = HOOPS_BALL_ARENA_CONTACT_BREAK;
+            const float floorDepth = r - pos.z;
+            if (floorDepth > -cb)
+            {
+                contacts[count++] = {
+                    pos - WORLD_Z * (r - floorDepth),
+                    WORLD_Z * -r,
+                    WORLD_Z, floorDepth
+                };
+            }
+            const float ceilDepth = r - (HOOPS_CEILING - pos.z);
+            if (ceilDepth > -cb)
+            {
+                const Vec3 n = { 0.f, 0.f, -1.f };
+                contacts[count++] = {
+                    pos - n * (r - ceilDepth),
+                    n * -r,
+                    n, ceilDepth
+                };
+            }
+            if (count == 0)
+            {
+                velBT = preSolveBT;
+                posBT = posBT + velBT * PHYS_DT;
+            }
+            else
+            {
+                const Vec3 velNoExt = dampedBT * 50.f;
+                const Vec3 preSolveVel = preSolveBT * 50.f;
+                BallArenaSolverBody body = {
+                    pos, preSolveVel, velNoExt, ang,
+                    Vec3::zero(), Vec3::zero(), Vec3::zero(), Vec3::zero()
+                };
+                solveBallArenaContacts<2>(body, contacts, count, false, HOOPS_BALL_INV_INERTIA);
+                velBT = (body.vel - preSolveVel).lenSq() == 0.f ? preSolveBT : body.vel * .02f;
+                posBT = posBT + (body.pushVel * .02f) * PHYS_DT + velBT * PHYS_DT;
+                ang = body.ang;
+            }
+        }
+    }
+    else
+    {
+        BallArenaContact contacts[MAX_HOOPS_PRED_CONTACTS];
+        const int count = gatherBallArenaContacts(contacts, pos, arena, MAX_HOOPS_PRED_CONTACTS);
+        if (count == 0)
+        {
+            velBT = preSolveBT;
+            posBT = posBT + velBT * PHYS_DT;
+        }
+        else
+        {
+            const Vec3 velNoExt = dampedBT * 50.f;
+            const Vec3 preSolveVel = preSolveBT * 50.f;
+
+            BallArenaSolverBody body = {
+                pos,
+                preSolveVel,
+                velNoExt,
+                ang,
+                Vec3::zero(),
+                Vec3::zero(),
+                Vec3::zero(),
+                Vec3::zero()
+            };
+
+            solveBallArenaContacts<MAX_HOOPS_PRED_CONTACTS>(
+                body, contacts, count, false, HOOPS_BALL_INV_INERTIA);
 
             velBT = (body.vel - preSolveVel).lenSq() == 0.f ? preSolveBT : body.vel * .02f;
             posBT = posBT + (body.pushVel * .02f) * PHYS_DT + velBT * PHYS_DT;
@@ -290,7 +454,7 @@ __global__ void ballPredDirectKernel(
     GameState* __restrict__ state,
     Vec3* __restrict__ predPosBT,
     Vec3* __restrict__ predVelBT,
-    int frameskip,
+    BallPredHorizons horizons,
     const bool* __restrict__ activeMask)
 {
     const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -310,21 +474,301 @@ __global__ void ballPredDirectKernel(
         : vel * .02f;
     Vec3 a = ang;
 
-    const int steps[BALL_PRED_COUNT] = { 4, 8, 15, 30, 52 };
+    const int maxTick = horizons.ticks[BALL_PRED_COUNT - 1];
     const int base = simIdx * BALL_PRED_COUNT;
     int nextOut = 0;
 
-    for (int step = 1; step <= 52; step++)
+    for (int tick = 1; tick <= maxTick; tick++)
     {
-        for (int t = 0; t < frameskip; t++)
-        {
-            ballOnlyTick(pBT, vBT, a);
-        }
-        if (step == steps[nextOut])
+        ballOnlyTick(pBT, vBT, a);
+
+        while (nextOut < BALL_PRED_COUNT && tick == horizons.ticks[nextOut])
         {
             predPosBT[base + nextOut] = pBT;
             predVelBT[base + nextOut] = vBT;
             nextOut++;
+        }
+    }
+}
+
+constexpr int HOOPS_BP_CACHE_EXTRA_TICKS = 256;
+constexpr int HOOPS_BP_CACHE_BLOCK = 64;
+constexpr float HOOPS_BP_CACHE_POS_TOL_SQ = 1e-8f; // (1e-4 BT = 0.005 UU)^2
+constexpr float HOOPS_BP_CACHE_VEL_TOL_SQ = 1e-6f; // (1e-3 BT/s = 0.05 uu/s)^2
+constexpr float HOOPS_BP_CACHE_ANG_TOL_SQ = 1e-6f; // (1e-3 rad/s)^2
+
+CARL_D CARL_FI void loadBallPredictionState(
+    const GameState* __restrict__ state,
+    int simIdx,
+    Vec3& pBT,
+    Vec3& vBT,
+    Vec3& a,
+    int& hoopsLaunchTicks)
+{
+    const Vec3 pos = Vec3::ldg(state->ball.pos[simIdx]);
+    const Vec3 vel = Vec3::ldg(state->ball.vel[simIdx]);
+    const Vec3 ang = Vec3::ldg(state->ball.ang[simIdx]);
+
+    const bool intValid = state->ball.integrationValid[simIdx] != 0;
+    pBT = intValid && (pos - state->ball.exportedPos[simIdx]).lenSq() == 0.f
+        ? state->ball.integrationPos[simIdx]
+        : pos * .02f;
+    vBT = intValid && (vel - state->ball.exportedVel[simIdx]).lenSq() == 0.f
+        ? state->ball.integrationVel[simIdx]
+        : vel * .02f;
+    a = ang;
+    hoopsLaunchTicks = state->ball.hoopsLaunchTicks[simIdx];
+}
+
+CARL_D CARL_FI uint8_t clampLaunchTicksByte(int launchTicks)
+{
+    if (launchTicks <= 0) return 0;
+    if (launchTicks >= 255) return 255;
+    return static_cast<uint8_t>(launchTicks);
+}
+
+__global__ void ballPredHoopsKernel(
+    GameState* __restrict__ state,
+    ArenaMesh* __restrict__ arena,
+    Vec3* __restrict__ predPosBT,
+    Vec3* __restrict__ predVelBT,
+    BallPredHorizons horizons,
+    const bool* __restrict__ activeMask)
+{
+    const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (simIdx >= state->nSim) return;
+    if (activeMask && !activeMask[simIdx]) return;
+
+    Vec3 pBT, vBT, a;
+    int hoopsLaunchTicks = 0;
+    loadBallPredictionState(state, simIdx, pBT, vBT, a, hoopsLaunchTicks);
+
+    const int maxTick = horizons.ticks[BALL_PRED_COUNT - 1];
+    const int base = simIdx * BALL_PRED_COUNT;
+    int nextOut = 0;
+
+    for (int tick = 1; tick <= maxTick; tick++)
+    {
+        ballOnlyTickHoops(pBT, vBT, a, hoopsLaunchTicks, arena);
+
+        while (nextOut < BALL_PRED_COUNT && tick == horizons.ticks[nextOut])
+        {
+            predPosBT[base + nextOut] = pBT;
+            predVelBT[base + nextOut] = vBT;
+            nextOut++;
+        }
+    }
+}
+
+__global__ void hoopsBallPredInvalidateKernel(
+    uint8_t* __restrict__ cacheValid,
+    int nSim,
+    const bool* __restrict__ mask)
+{
+    const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (simIdx >= nSim) return;
+    if (!mask || mask[simIdx])
+    {
+        cacheValid[simIdx] = 0;
+    }
+}
+
+__global__ void hoopsBallPredCheckCacheKernel(
+    const GameState* __restrict__ state,
+    const Vec3* __restrict__ cachePosBT,
+    const Vec3* __restrict__ cacheVelBT,
+    const Vec3* __restrict__ cacheAng,
+    const uint8_t* __restrict__ cacheLaunch,
+    int* __restrict__ cacheOffset,
+    const uint8_t* __restrict__ cacheValid,
+    int* __restrict__ dirtyIndices,
+    int* __restrict__ dirtyCount,
+    unsigned long long* __restrict__ cacheStats,
+    int nSim,
+    int cacheLen,
+    int maxTick,
+    int advanceTicks,
+    const bool* __restrict__ activeMask)
+{
+    __shared__ int s_dirtyCount;
+    __shared__ int s_checkCount;
+    __shared__ int s_hitCount;
+    __shared__ int s_baseOffset;
+    __shared__ int s_localIdx[HOOPS_BP_CACHE_BLOCK];
+
+    if (threadIdx.x == 0)
+    {
+        s_dirtyCount = 0;
+        s_checkCount = 0;
+        s_hitCount = 0;
+    }
+    __syncthreads();
+
+    const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool active = simIdx < nSim && (!activeMask || activeMask[simIdx]);
+
+    bool isHit = false;
+
+    if (active)
+    {
+        if (cacheValid[simIdx] != 0)
+        {
+            const int nextOffset = cacheOffset[simIdx] + advanceTicks;
+            if (nextOffset >= 0 && nextOffset + maxTick <= cacheLen)
+            {
+                Vec3 pBT, vBT, a;
+                int launchTicks = 0;
+                loadBallPredictionState(state, simIdx, pBT, vBT, a, launchTicks);
+
+                const size_t slot = static_cast<size_t>(nextOffset) * static_cast<size_t>(nSim) + simIdx;
+                const Vec3 cPos = cachePosBT[slot];
+                const Vec3 cVel = cacheVelBT[slot];
+                const Vec3 cAng = cacheAng[slot];
+                const uint8_t cLaunch = cacheLaunch[slot];
+
+                if ((pBT - cPos).lenSq() <= HOOPS_BP_CACHE_POS_TOL_SQ
+                    && (vBT - cVel).lenSq() <= HOOPS_BP_CACHE_VEL_TOL_SQ
+                    && (a - cAng).lenSq() <= HOOPS_BP_CACHE_ANG_TOL_SQ
+                    && clampLaunchTicksByte(launchTicks) == cLaunch)
+                {
+                    cacheOffset[simIdx] = nextOffset;
+                    isHit = true;
+                }
+            }
+        }
+    }
+
+    if (active)
+    {
+        atomicAdd(&s_checkCount, 1);
+        if (isHit)
+        {
+            atomicAdd(&s_hitCount, 1);
+        }
+        else
+        {
+            const int localSlot = atomicAdd(&s_dirtyCount, 1);
+            s_localIdx[localSlot] = simIdx;
+        }
+    }
+    __syncthreads();
+
+    if (threadIdx.x == 0)
+    {
+        if (s_dirtyCount > 0)
+        {
+            s_baseOffset = atomicAdd(dirtyCount, s_dirtyCount);
+        }
+        if (cacheStats && s_checkCount > 0)
+        {
+            atomicAdd(&cacheStats[0], static_cast<unsigned long long>(s_checkCount));
+            if (s_hitCount > 0)
+            {
+                atomicAdd(&cacheStats[1], static_cast<unsigned long long>(s_hitCount));
+            }
+        }
+    }
+    __syncthreads();
+
+    if (threadIdx.x < s_dirtyCount)
+    {
+        dirtyIndices[s_baseOffset + threadIdx.x] = s_localIdx[threadIdx.x];
+    }
+}
+
+__global__ void hoopsBallPredRefillCacheKernel(
+    const GameState* __restrict__ state,
+    ArenaMesh* __restrict__ arena,
+    Vec3* __restrict__ cachePosBT,
+    Vec3* __restrict__ cacheVelBT,
+    Vec3* __restrict__ cacheAng,
+    uint8_t* __restrict__ cacheLaunch,
+    int* __restrict__ cacheOffset,
+    uint8_t* __restrict__ cacheValid,
+    const int* __restrict__ dirtyIndices,
+    const int* __restrict__ dirtyCount,
+    int nSim,
+    int cacheLen)
+{
+    // Spread sparse dirty sims across distinct blocks/CUs first (zero intra-wavefront
+    // divergence when dirtyCount <= gridDim.x), while keeping 100% occupancy on bulk refills.
+    const int idx = threadIdx.x * gridDim.x + blockIdx.x;
+    const int count = *dirtyCount;
+    if (idx >= count) return;
+
+    const int simIdx = dirtyIndices[idx];
+    Vec3 pBT, vBT, a;
+    int hoopsLaunchTicks = 0;
+    loadBallPredictionState(state, simIdx, pBT, vBT, a, hoopsLaunchTicks);
+
+    const size_t stride = static_cast<size_t>(nSim);
+    cachePosBT[simIdx] = pBT;
+    cacheVelBT[simIdx] = vBT;
+    cacheAng[simIdx] = a;
+    cacheLaunch[simIdx] = clampLaunchTicksByte(hoopsLaunchTicks);
+
+    for (int tick = 1; tick <= cacheLen; tick++)
+    {
+        ballOnlyTickHoops(pBT, vBT, a, hoopsLaunchTicks, arena);
+        const size_t slot = static_cast<size_t>(tick) * stride + simIdx;
+        cachePosBT[slot] = pBT;
+        cacheVelBT[slot] = vBT;
+        cacheAng[slot] = a;
+        cacheLaunch[slot] = clampLaunchTicksByte(hoopsLaunchTicks);
+    }
+
+    cacheOffset[simIdx] = 0;
+    cacheValid[simIdx] = 1;
+}
+
+__global__ void packBallPredFromCacheKernel(
+    const GameState* __restrict__ state,
+    const Vec3* __restrict__ cachePosBT,
+    const Vec3* __restrict__ cacheVelBT,
+    const int* __restrict__ cacheOffset,
+    BallPredHorizons horizons,
+    float* __restrict__ out,
+    int nSim,
+    int nCars,
+    bool invertOrange,
+    bool normalize,
+    const bool* __restrict__ activeMask)
+{
+    const int agentIdx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (agentIdx >= nSim * nCars) return;
+
+    const int simIdx = agentIdx / nCars;
+    if (activeMask && !activeMask[simIdx]) return;
+
+    const int observerIdx = agentIdx % nCars;
+    const bool invert = invertOrange && (observerIdx >= state->nBlue);
+    const int offset = cacheOffset[simIdx];
+    const size_t stride = static_cast<size_t>(nSim);
+    const Vec3 posScale = state->obsPositionScale();
+    float* dst = out + static_cast<size_t>(agentIdx) * BALL_PRED_DIM;
+
+    for (int k = 0; k < BALL_PRED_COUNT; k++)
+    {
+        const size_t slot = static_cast<size_t>(offset + horizons.ticks[k]) * stride + simIdx;
+        const Vec3 p = observationVector(cachePosBT[slot] * 50.f, invert);
+        const Vec3 v = observationVector(cacheVelBT[slot] * 50.f, invert);
+        if (normalize)
+        {
+            dst[k * 6 + 0] = p.x / posScale.x;
+            dst[k * 6 + 1] = p.y / posScale.y;
+            dst[k * 6 + 2] = p.z / posScale.z;
+            dst[k * 6 + 3] = v.x / BALL_MAX_SPEED;
+            dst[k * 6 + 4] = v.y / BALL_MAX_SPEED;
+            dst[k * 6 + 5] = v.z / BALL_MAX_SPEED;
+        }
+        else
+        {
+            dst[k * 6 + 0] = p.x;
+            dst[k * 6 + 1] = p.y;
+            dst[k * 6 + 2] = p.z;
+            dst[k * 6 + 3] = v.x;
+            dst[k * 6 + 4] = v.y;
+            dst[k * 6 + 5] = v.z;
         }
     }
 }
@@ -349,6 +793,7 @@ __global__ void packBallPredKernel(
     const int observerIdx = agentIdx % nCars;
     const bool invert = invertOrange && (observerIdx >= state->nBlue);
     const int base = simIdx * BALL_PRED_COUNT;
+    const Vec3 posScale = state->obsPositionScale();
     float* dst = out + agentIdx * BALL_PRED_DIM;
 
     for (int k = 0; k < BALL_PRED_COUNT; k++)
@@ -357,9 +802,9 @@ __global__ void packBallPredKernel(
         const Vec3 v = observationVector(predVelBT[base + k] * 50.f, invert);
         if (normalize)
         {
-            dst[k * 6 + 0] = p.x / OBS_POSITION_SCALE.x;
-            dst[k * 6 + 1] = p.y / OBS_POSITION_SCALE.y;
-            dst[k * 6 + 2] = p.z / OBS_POSITION_SCALE.z;
+            dst[k * 6 + 0] = p.x / posScale.x;
+            dst[k * 6 + 1] = p.y / posScale.y;
+            dst[k * 6 + 2] = p.z / posScale.z;
             dst[k * 6 + 3] = v.x / BALL_MAX_SPEED;
             dst[k * 6 + 4] = v.y / BALL_MAX_SPEED;
             dst[k * 6 + 5] = v.z / BALL_MAX_SPEED;

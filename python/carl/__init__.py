@@ -6,6 +6,12 @@ if not _arena_obj.is_file():
     _arena_obj = Path(__file__).resolve().parents[2] / "assets" / "arena.obj"
 os.environ.setdefault("CARL_ARENA_OBJ", str(_arena_obj))
 
+_hoops_arena_obj = Path(__file__).with_name("assets") / "hoops_arena.obj"
+if not _hoops_arena_obj.is_file():
+    _hoops_arena_obj = Path(__file__).resolve().parents[2] / "assets" / "hoops_arena.obj"
+if _hoops_arena_obj.is_file():
+    os.environ.setdefault("CARL_HOOPS_ARENA_OBJ", str(_hoops_arena_obj))
+
 import torch as _torch
 
 try:

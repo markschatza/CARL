@@ -82,6 +82,7 @@ constexpr int OBS_BALL = OBS_FORWARD;
 constexpr int OBS_PER_CAR = STATE_BALL_TOUCH;
 constexpr int STATE_PER_CAR = STATE_BALL_TOUCH + 1;
 constexpr int OBS_BOOST_PADS = 2 * NUM_BOOST_PADS;  // flags + distances
+constexpr int HOOPS_OBS_BOOST_PADS = 2 * HOOPS_NUM_BOOST_PADS;
 constexpr int OBS_RELATIVE_EGO_BALL = 2 * OBS_VECTOR_SIZE;  // pos + vel
 constexpr int OBS_RELATIVE_PER_OTHER_CAR = OBS_RELATIVE_EGO_BALL;
 constexpr int OBS_RELATIVE_GOALS = 2 * OBS_VECTOR_SIZE;
@@ -92,16 +93,21 @@ constexpr int OBS_CONTROLLER_VERSION = 3;
 constexpr int OBS_EGO_FLIP_INDEX = -OBS_EGO_DODGE - OBS_EGO_CONTROLLER;
 constexpr int OBS_EGO_DODGE_TIME_INDEX = OBS_EGO_FLIP_INDEX + 1;
 
-constexpr CARL_HD int observationDim(int nCars, bool previousControls = false)
+constexpr CARL_HD int observationDim(
+    int nCars,
+    bool previousControls = false,
+    int numBoostPads = NUM_BOOST_PADS)
 {
-    return OBS_BALL + nCars * OBS_PER_CAR + OBS_BOOST_PADS
+    return OBS_BALL + nCars * OBS_PER_CAR + 2 * numBoostPads
         + OBS_RELATIVE_EGO_BALL
         + (nCars - 1) * OBS_RELATIVE_PER_OTHER_CAR
         + OBS_RELATIVE_GOALS + OBS_EGO_DODGE + OBS_EGO_CONTROLLER
         + (previousControls ? OBS_PREVIOUS_CONTROLS : 0);
 }
 
-constexpr CARL_HD int packedStateDim(int nCars)
+constexpr CARL_HD int packedStateDim(
+    int nCars,
+    int numBoostPads = NUM_BOOST_PADS)
 {
-    return OBS_BALL + nCars * STATE_PER_CAR + NUM_BOOST_PADS;
+    return OBS_BALL + nCars * STATE_PER_CAR + numBoostPads;
 }

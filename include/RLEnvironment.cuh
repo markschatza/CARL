@@ -13,7 +13,7 @@ class RLEnvironment
 private:
     GameState h_state;
     Workspace h_space;
-    ArenaMesh h_arena{};
+    ArenaMesh h_arena;
 
     GameState* d_state = nullptr;
     Workspace* d_space = nullptr;
@@ -47,7 +47,8 @@ public:
         const int nSim,
         const int nBlue,
         const int nOrange,
-        const int seed);
+        const int seed,
+        const GameMode gameMode = GAME_MODE_SOCCAR);
     ~RLEnvironment();
 
     void step(const DiscreteControls* actions, EventBuffer events = {});
@@ -71,4 +72,6 @@ public:
     bool is1v1() const { return hasTeamSize(1); }
     int getNSim()  const { return h_state.nSim; }
     int getNCars() const { return h_state.nCars; }
+    GameMode getGameMode() const { return h_state.gameMode; }
+    int getNBoostPads() const { return h_state.nBoostPads; }
 };

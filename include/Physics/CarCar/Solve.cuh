@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Clip.cuh"
+#include "Cuda/Random.cuh"
 #include "Response.cuh"
 #include "Solver.cuh"
 #include "State/Events.cuh"
@@ -75,7 +76,13 @@ CARL_D CARL_FI void solveCarCarForSim(
     {
         for (int b = a + 1; b < state->nCars; b++)
         {
-            solveCarCarPair(state, space, pairIdx, carBase + b, carBase + a, events);
+            const uint32_t h = hash32((uint32_t)state->seed)
+                             ^ hash32((uint32_t)simIdx)
+                             ^ hash32((uint32_t)state->laneTick(simIdx))
+                             ^ hash32((uint32_t)pairIdx);
+            const int carA = (h & 1u) ? (carBase + a) : (carBase + b);
+            const int carB = (h & 1u) ? (carBase + b) : (carBase + a);
+            solveCarCarPair(state, space, pairIdx, carA, carB, events);
             pairIdx++;
         }
     }

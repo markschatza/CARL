@@ -10,6 +10,11 @@
 constexpr int BALL_PRED_COUNT = 5;
 constexpr int BALL_PRED_DIM = BALL_PRED_COUNT * 6;
 
+struct BallPredHorizons
+{
+    int ticks[BALL_PRED_COUNT];
+};
+
 struct ArenaMesh;
 
 // --- DLPack capsule helpers ---
@@ -60,6 +65,20 @@ private:
     Vec3*    d_bpVelBT = nullptr;
     bool     ballPredAllocated = false;
 
+    Vec3*               d_hoopsCachePosBT = nullptr;
+    Vec3*               d_hoopsCacheVelBT = nullptr;
+    Vec3*               d_hoopsCacheAng = nullptr;
+    uint8_t*            d_hoopsCacheLaunch = nullptr;
+    int*                d_hoopsCacheOffset = nullptr;
+    uint8_t*            d_hoopsCacheValid = nullptr;
+    int*                d_hoopsDirtyIndices = nullptr;
+    int*                d_hoopsDirtyCount = nullptr;
+    unsigned long long* d_hoopsCacheStats = nullptr;
+    int                 hoopsCacheLen = 0;
+    int                 hoopsCacheMaxTick = 0;
+    bool                hoopsCacheAllocated = false;
+    bool                hoopsBallPredCacheEnabled = true;
+
     int64_t obsShape[3];
     int64_t ballPredShape[3];
     int64_t stateShape[2];
@@ -68,9 +87,20 @@ private:
     int64_t doneShape[1];
 
     void ensureBallPredAllocated();
+    void ensureHoopsCacheAllocated(int maxTick);
+    void freeHoopsCache();
+    void packBallPredHoopsCached(
+        GameState* d_state,
+        ArenaMesh* d_arena,
+        const BallPredHorizons& horizons,
+        float* d_out,
+        const bool* activeMask,
+        int advanceTicks);
 
     int  nSim;
     int  nCars;
+    GameMode gameMode;
+    int  nBoostPads;
     int  obsDim;
     int  stateDim;
     int  actDim;
@@ -81,6 +111,8 @@ private:
     bool normalize;
     bool previousControls;
     bool boostPadTimers;
+    BallPredHorizons ballPredHorizons;
+    bool customBallPredHorizons = false;
 
     cudaStream_t stream;
     KernelConfig perSimConfig;
@@ -102,14 +134,28 @@ public:
         int frameskip = 1,
         bool captureBallTouches = false,
         bool captureEvents = false,
-        bool boostPadTimers = false);
+        bool boostPadTimers = false,
+        GameMode gameMode = GAME_MODE_SOCCAR);
     ~EnvIO();
 
     // Pack state into observation buffer
     void packObs(GameState* d_state, const bool* resetMask = nullptr);
     void packTransitionObs(GameState* d_state);
-    void packBallPred(GameState* d_state, int frameskip);
-    void packTransitionBallPred(GameState* d_state, int frameskip);
+    void packBallPred(
+        GameState* d_state,
+        ArenaMesh* d_arena,
+        int frameskip,
+        const bool* activeMask = nullptr);
+    void packTransitionBallPred(GameState* d_state, ArenaMesh* d_arena, int frameskip);
+    void copyTransitionBallPredToCurrent();
+    void packBallPredForDones(GameState* d_state, ArenaMesh* d_arena, int frameskip);
+    void setBallPredHorizons(const BallPredHorizons& horizons);
+    BallPredHorizons getBallPredHorizons(int frameskip) const;
+    void invalidateBallPredCache(const bool* mask = nullptr);
+    void setHoopsBallPredCacheEnabled(bool enabled);
+    bool getHoopsBallPredCacheEnabled() const { return hoopsBallPredCacheEnabled; }
+    void getHoopsBallPredCacheStats(uint64_t& checks, uint64_t& hits) const;
+    void resetHoopsBallPredCacheStats();
 
     // Pack canonical state before and after same-step autoreset
     void packState(GameState* d_state, const bool* resetMask = nullptr);

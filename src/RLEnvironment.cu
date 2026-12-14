@@ -41,9 +41,11 @@ RLEnvironment::RLEnvironment(
     const int nSim,
     const int nBlue,
     const int nOrange,
-    const int seed)
-    : h_state(nSim, nBlue, nOrange, seed)
+    const int seed,
+    const GameMode gameMode)
+    : h_state(nSim, nBlue, nOrange, seed, gameMode)
     , h_space(nSim, h_state.nCars, h_state.nTotalCars)
+    , h_arena(gameMode)
     , carTriCandPrefix(
         h_space.bp.numTris,
         h_space.bp.triPrefix,
@@ -79,7 +81,7 @@ RLEnvironment::RLEnvironment(
 
     boostPadKernelConfig
         .setBlockDim(128)
-        .setGridFromThreads(nSim * NUM_BOOST_PADS)
+        .setGridFromThreads(nSim * h_state.nBoostPads)
         .setStream(stream);
 }
 

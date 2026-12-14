@@ -90,9 +90,12 @@ constexpr CARL_D int INVERTED_BOOST_PAD_INDICES[NUM_BOOST_PADS] = {
     22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10,  9,  8,  7,  6
 };
 
-CARL_D CARL_FI int observedBoostPadIndex(int padIdx, bool invert)
+CARL_D CARL_FI int observedBoostPadIndex(GameMode mode, int padIdx, bool invert)
 {
-    return invert ? INVERTED_BOOST_PAD_INDICES[padIdx] : padIdx;
+    if (!invert) return padIdx;
+    return mode == GAME_MODE_HOOPS
+        ? (HOOPS_NUM_BOOST_PADS - 1 - padIdx)
+        : INVERTED_BOOST_PAD_INDICES[padIdx];
 }
 
 // Serialize an observer-specific view: ball, self, teammates, then opponents.
@@ -156,17 +159,18 @@ CARL_D CARL_FI void packObservations(
         packObservedCar(state, carBase + c, invert, obs, o);
     }
 
-    for (int p = 0; p < NUM_BOOST_PADS; p++)
+    const int nPads = state->nBoostPads;
+    for (int p = 0; p < nPads; p++)
     {
-        const int padIdx = observedBoostPadIndex(p, invert);
-        const float cooldown = state->boostPadCooldowns[simIdx * NUM_BOOST_PADS + padIdx];
+        const int padIdx = observedBoostPadIndex(state->gameMode, p, invert);
+        const float cooldown = state->boostPadCooldowns[simIdx * nPads + padIdx];
         obs[o++] = cooldown <= 0.f ? 1.f : (boostPadTimers ? -cooldown : 0.f);
     }
 
-    for (int p = 0; p < NUM_BOOST_PADS; p++)
+    for (int p = 0; p < nPads; p++)
     {
-        const int padIdx = observedBoostPadIndex(p, invert);
-        obs[o++] = (egoPos - BOOST_PADS[padIdx].pos).len();
+        const int padIdx = observedBoostPadIndex(state->gameMode, p, invert);
+        obs[o++] = (egoPos - getBoostPad(state->gameMode, padIdx).pos).len();
     }
 
     const Vec3 egoToBallPos = observationVector(rawBallPos - egoPos, invert);
@@ -194,12 +198,12 @@ CARL_D CARL_FI void packObservations(
             state, carBase + c, egoPos, egoVel, invert, obs, o);
     }
 
-    const float ownGoalY = observerIsOrange
-        ? SOCCAR_GOAL_CENTER_Y 
-        : -SOCCAR_GOAL_CENTER_Y;
+    const float goalY = state->isHoops() ? HOOPS_GOAL_CENTER_Y : SOCCAR_GOAL_CENTER_Y;
+    const float goalZ = state->isHoops() ? HOOPS_GOAL_CENTER_Z : SOCCAR_GOAL_CENTER_Z;
+    const float ownGoalY = observerIsOrange ? goalY : -goalY;
 
-    const Vec3 ownGoal = { 0.f, ownGoalY, SOCCAR_GOAL_CENTER_Z };
-    const Vec3 opponentGoal = { 0.f, -ownGoalY, SOCCAR_GOAL_CENTER_Z };
+    const Vec3 ownGoal = { 0.f, ownGoalY, goalZ };
+    const Vec3 opponentGoal = { 0.f, -ownGoalY, goalZ };
     const Vec3 ballToOwnGoal = observationVector(ownGoal - rawBallPos, invert);
     const Vec3 ballToOpponentGoal = observationVector(opponentGoal - rawBallPos, invert);
 
@@ -242,13 +246,18 @@ CARL_D CARL_FI void packObservations(
 }
 
 template <typename Out>
-CARL_D CARL_FI void normalizeObservations(Out obs, int nCars)
+CARL_D CARL_FI void normalizeObservations(
+    Out obs,
+    int nCars,
+    GameMode mode = GAME_MODE_SOCCAR)
 {
-    constexpr float arenaDiagonal = 14692.54f;
+    const float arenaDiagonal = mode == GAME_MODE_HOOPS ? 9836.60f : 14692.54f;
+    const Vec3 posScale = modeObsPositionScale(mode);
+    const int nPads = modeNumBoostPads(mode);
 
     for (int axis = OBS_POS; axis < OBS_VEL; axis++)
     {
-        obs[axis] /= OBS_POSITION_SCALE[axis];
+        obs[axis] /= posScale[axis];
     }
 
     for (int axis = OBS_VEL; axis < OBS_ANG; axis++)
@@ -267,7 +276,7 @@ CARL_D CARL_FI void normalizeObservations(Out obs, int nCars)
 
         for (int axis = OBS_POS; axis < OBS_VEL; axis++)
         {
-            obs[offset + axis] /= OBS_POSITION_SCALE[axis];
+            obs[offset + axis] /= posScale[axis];
         }
 
         for (int axis = OBS_VEL; axis < OBS_ANG; axis++)
@@ -283,18 +292,18 @@ CARL_D CARL_FI void normalizeObservations(Out obs, int nCars)
         obs[offset + OBS_BOOST] /= BOOST_MAX;
     }
 
-    const int distanceOffset = OBS_BALL + nCars * OBS_PER_CAR + NUM_BOOST_PADS;
+    const int distanceOffset = OBS_BALL + nCars * OBS_PER_CAR + nPads;
 
-    for (int pad = 0; pad < NUM_BOOST_PADS; pad++)
+    for (int pad = 0; pad < nPads; pad++)
     {
         obs[distanceOffset + pad] /= arenaDiagonal;
     }
 
-    int relativeOffset = distanceOffset + NUM_BOOST_PADS;
+    int relativeOffset = distanceOffset + nPads;
 
     for (int axis = 0; axis < OBS_VECTOR_SIZE; axis++)
     {
-        obs[relativeOffset + axis] /= 2.f * OBS_POSITION_SCALE[axis];
+        obs[relativeOffset + axis] /= 2.f * posScale[axis];
         obs[relativeOffset + OBS_VECTOR_SIZE + axis] /= BALL_MAX_SPEED + CAR_MAX_SPEED;
     }
 
@@ -304,7 +313,7 @@ CARL_D CARL_FI void normalizeObservations(Out obs, int nCars)
     {
         for (int axis = 0; axis < OBS_VECTOR_SIZE; axis++)
         {
-            obs[relativeOffset + axis] /= 2.f * OBS_POSITION_SCALE[axis];
+            obs[relativeOffset + axis] /= 2.f * posScale[axis];
             obs[relativeOffset + OBS_VECTOR_SIZE + axis] /= 2.f * CAR_MAX_SPEED;
         }
 
@@ -316,7 +325,7 @@ CARL_D CARL_FI void normalizeObservations(Out obs, int nCars)
         for (int axis = 0; axis < OBS_VECTOR_SIZE; axis++)
         {
             obs[relativeOffset + goal * OBS_VECTOR_SIZE + axis]
-                /= 2.f * OBS_POSITION_SCALE[axis];
+                /= 2.f * posScale[axis];
         }
     }
 }
@@ -355,9 +364,10 @@ CARL_D CARL_FI void packState(
                     > state->laneTick(simIdx) - touchWindow;
     }
 
-    for (int p = 0; p < NUM_BOOST_PADS; p++)
+    const int nPads = state->nBoostPads;
+    for (int p = 0; p < nPads; p++)
     {
-        output[o++] = state->boostPadCooldowns[simIdx * NUM_BOOST_PADS + p] <= 0.f;
+        output[o++] = state->boostPadCooldowns[simIdx * nPads + p] <= 0.f;
     }
 }
 

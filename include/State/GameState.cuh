@@ -29,18 +29,21 @@ struct BallState
     DeviceArray<Vec3> exportedPos;
     DeviceArray<Vec3> exportedVel;
     DeviceArray<int>  integrationValid;
+    DeviceArray<int>  hoopsLaunchTicks;
 
     BallState(const int nBall)
         : nBall(nBall), pos(nBall), vel(nBall)
         , ang(nBall), imp(nBall), integrationPos(nBall)
         , integrationVel(nBall), exportedPos(nBall)
         , exportedVel(nBall), integrationValid(nBall)
+        , hoopsLaunchTicks(nBall)
     {}
 
     void reset()
     {
         imp.fill(0);
         integrationValid.fill(0);
+        hoopsLaunchTicks.fill(0);
     }
 };
 
@@ -192,9 +195,18 @@ struct GameState
     const int nCars;
     const int nTotalCars;
     const int seed;
+    const GameMode gameMode;
+    const int nBoostPads;
 
     int tickCount;
     DeviceArray<ReplayOrigin> replayOrigin;
+
+    CARL_HD CARL_FI bool isHoops() const { return gameMode == GAME_MODE_HOOPS; }
+    CARL_HD CARL_FI float ballRadius() const { return modeBallRadius(gameMode); }
+    CARL_HD CARL_FI float ballInvInertia() const { return modeBallInvInertia(gameMode); }
+    CARL_HD CARL_FI float ballArenaContactBreak() const { return modeBallArenaContactBreak(gameMode); }
+    CARL_HD CARL_FI float carBallContactBreak() const { return modeCarBallContactBreak(gameMode); }
+    CARL_HD CARL_FI Vec3 obsPositionScale() const { return modeObsPositionScale(gameMode); }
 
     CARL_D CARL_FI int laneTick(int lane) const
     {
@@ -222,20 +234,23 @@ struct GameState
     DeviceArray<int> ballArenaContactTick;
 
     GameState(const int nSim, const int nBlue,
-              const int nOrange, const int seed)
+              const int nOrange, const int seed,
+              const GameMode gameMode = GAME_MODE_SOCCAR)
         : nSim(nSim)
         , nBlue(nBlue)
         , nOrange(nOrange)
         , nCars(nBlue + nOrange)
         , nTotalCars(nSim * nCars)
         , seed(seed)
+        , gameMode(gameMode)
+        , nBoostPads(modeNumBoostPads(gameMode))
         , tickCount(0)
         , replayOrigin(nSim)
         , episodeTicks(nSim)
         , lastBallTouchTicks(nSim)
         , ball(nSim)
         , cars(nTotalCars)
-        , boostPadCooldowns(nSim * NUM_BOOST_PADS)
+        , boostPadCooldowns(nSim * nBoostPads)
         , goals(nSim)
         , ballArenaContactTick(nSim)
     {}

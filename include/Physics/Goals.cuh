@@ -4,6 +4,17 @@
 #include "RLConstants.cuh"
 #include "State/Events.cuh"
 
+CARL_HD CARL_FI int checkHoopsGoalScorer(const Vec3& ballPos)
+{
+    if (ballPos.z >= HOOPS_GOAL_SCORE_THRESHOLD_Z) return 0;
+
+    const float dy = fabsf(ballPos.y) * HOOPS_GOAL_SCORE_Y_SCALE - HOOPS_GOAL_SCORE_CENTER_Y;
+    const float distSq = ballPos.x * ballPos.x + dy * dy;
+    if (distSq >= HOOPS_GOAL_SCORE_RADIUS * HOOPS_GOAL_SCORE_RADIUS) return 0;
+
+    return ballPos.y > 0.f ? 1 : -1;
+}
+
 CARL_D CARL_FI void detectGoal(
     GameState* __restrict__ state,
     int simIdx,
@@ -12,10 +23,17 @@ CARL_D CARL_FI void detectGoal(
 {
     GoalState& goal = state->goals[simIdx];
 
-    const float threshold = SOCCAR_GOAL_SCORE_BASE_THRESHOLD_Y + BALL_RADIUS;
-
-    const int scorer = ballPos.y >  threshold ?  1
-                     : ballPos.y < -threshold ? -1 : 0;
+    int scorer = 0;
+    if (state->isHoops())
+    {
+        scorer = checkHoopsGoalScorer(ballPos);
+    }
+    else
+    {
+        const float threshold = SOCCAR_GOAL_SCORE_BASE_THRESHOLD_Y + BALL_RADIUS;
+        scorer = ballPos.y >  threshold ?  1
+               : ballPos.y < -threshold ? -1 : 0;
+    }
 
     if (!scorer || goal.lastScorer != 0) return;
 

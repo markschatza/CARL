@@ -4,7 +4,7 @@ import torch as th
 import torch.nn.functional as F
 
 from typing import Any
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 import gymnasium as gym
 from gymnasium.vector import AutoresetMode, VectorEnv
@@ -114,6 +114,8 @@ class CARLTorchVectorEnv(VectorEnv):
         previous_controls:        bool = False,
         boost_pad_timers:         bool = False,
         ball_prediction:          bool = False,
+        ball_prediction_ticks:    Sequence[int] | None = None,
+        game_mode:                str | int = "soccar",
         copy_outputs:             bool = True,
         synchronize:              bool = False,
         reward_funcs:             Iterable[RewardFunction] | None = None,
@@ -177,6 +179,16 @@ class CARLTorchVectorEnv(VectorEnv):
             capture_events=capture_events,
             boost_pad_timers=boost_pad_timers,
             ball_prediction=self.ball_prediction,
+            game_mode=game_mode,
+            ball_prediction_ticks=ball_prediction_ticks,
+        )
+        self.game_mode = self._env.game_mode
+        self.num_boost_pads = self._env.num_boost_pads
+        self.ball_prediction_ticks = self._env.ball_prediction_ticks
+        self._position_scale = (
+            carl.HOOPS_OBS_POSITION_SCALE
+            if self.game_mode == "hoops"
+            else carl.OBS_POSITION_SCALE
         )
         self._stream = th.cuda.ExternalStream(self._env.stream, device=self.device)
         self._env.max_ticks = max_ticks
@@ -195,7 +207,7 @@ class CARLTorchVectorEnv(VectorEnv):
             device=self.device,
         )
         self._boost_pad_positions = th.tensor(
-            BOOST_PAD_POSITIONS, dtype=th.float32, device=self.device
+            self._env.boost_pad_positions, dtype=th.float32, device=self.device
         )
         self.action_codec = (
             CARLActionCodec(
@@ -283,7 +295,9 @@ class CARLTorchVectorEnv(VectorEnv):
             obs = self._tensor(self._env.get_obs()).view(
                 self.n_envs, self._env.obs_dim
             )
-        observation = CARLObservation.from_tensor(obs, self.n_cars)
+        observation = CARLObservation.from_tensor(
+            obs, self.n_cars, n_boost_pads=self.num_boost_pads
+        )
         self._state = self._carl_state(self._env.get_state()) if self.reward_funcs else None
         self._observation = observation if self.reward_funcs else None
 
@@ -303,7 +317,9 @@ class CARLTorchVectorEnv(VectorEnv):
             obs = self._tensor(self._env.get_transition_obs()).view(
                 self.n_envs, self._env.obs_dim
             )
-        return CARLObservation.from_tensor(obs, self.n_cars)
+        return CARLObservation.from_tensor(
+            obs, self.n_cars, n_boost_pads=self.num_boost_pads
+        )
 
     def _apply_reset_state(self, reset_mask: th.Tensor) -> None:
         if self.reset_state_provider is None:
@@ -397,7 +413,7 @@ class CARLTorchVectorEnv(VectorEnv):
         if not masked and not state.simulation_indices.numel():
             return
 
-        ball, cars = state.physical()
+        ball, cars = state.physical(getattr(self, "_position_scale", None))
         rotation = _forward_up_to_quat(
             cars.forward, cars.up, validate=not masked,
         ).contiguous()
@@ -733,13 +749,23 @@ class CARLTorchVectorEnv(VectorEnv):
         self._episode_reports.clear()
         return reports
 
+    def ball_prediction_cache_stats(self) -> tuple[int, int]:
+        self._check_open()
+        return self._env.ball_prediction_cache_stats()
+
+    def reset_ball_prediction_cache_stats(self) -> None:
+        self._check_open()
+        self._env.reset_ball_prediction_cache_stats()
+
     def render(self) -> None:
         return None
 
     def close(self, **_: Any) -> None:
-        if self.closed:
+        if getattr(self, "closed", True):
             return
-        self._sync()
-        del self._env
+        if hasattr(self, "_stream"):
+            self._sync()
+        if hasattr(self, "_env"):
+            del self._env
         self._events = None
         self.closed = True

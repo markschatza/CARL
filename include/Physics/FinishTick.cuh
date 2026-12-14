@@ -9,7 +9,9 @@ CARL_D CARL_FI void respawnCar(
 {
     const int localIdx = carIdx % state->nCars;
     const int spawnIdx = state->cars.internal[carIdx].respawnIdx;
-    const CarSpawn spawn = RESPAWN_LOCATIONS[spawnIdx];
+    const CarSpawn spawn = state->isHoops()
+        ? HOOPS_RESPAWN_LOCATIONS[spawnIdx]
+        : RESPAWN_LOCATIONS[spawnIdx];
     
     const bool orange = localIdx >= state->nBlue;
     const float y = orange ? -spawn.y : spawn.y;

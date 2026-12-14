@@ -29,7 +29,8 @@ struct TeamReplayLane {
     GoalState goal;
     Vec3 pos, vel, ang, imp, integrationPos, integrationVel, exportedPos, exportedVel;
     int integrationValid;
-    float pads[NUM_BOOST_PADS];
+    int hoopsLaunchTicks;
+    float pads[MAX_BOOST_PADS];
     ReplayCar cars[Cars];
 };
 using ReplayLane = TeamReplayLane<2>;
@@ -73,14 +74,16 @@ __global__ void transferReplay(GameState* s, Workspace* ws, const int64_t* indic
     replayField<restore>(r.ang, b.ang[lane]);
     replayField<restore>(r.imp, b.imp[lane]);
     replayField<restore>(r.integrationValid, b.integrationValid[lane]);
+    replayField<restore>(r.hoopsLaunchTicks, b.hoopsLaunchTicks[lane]);
     if (r.integrationValid) {
         replayField<restore>(r.integrationPos, b.integrationPos[lane]);
         replayField<restore>(r.integrationVel, b.integrationVel[lane]);
         replayField<restore>(r.exportedPos, b.exportedPos[lane]);
         replayField<restore>(r.exportedVel, b.exportedVel[lane]);
     }
-    for (int p = 0; p < NUM_BOOST_PADS; ++p)
-        replayField<restore>(r.pads[p], s->boostPadCooldowns[lane * NUM_BOOST_PADS + p]);
+    const int nPads = s->nBoostPads;
+    for (int p = 0; p < nPads; ++p)
+        replayField<restore>(r.pads[p], s->boostPadCooldowns[lane * nPads + p]);
     auto& cars = s->cars;
     auto& susp = ws->susp;
     for (int seat = 0; seat < Cars; ++seat) {

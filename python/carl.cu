@@ -16,6 +16,64 @@
 
 namespace py = pybind11;
 
+static GameMode parseGameMode(py::object modeObj)
+{
+    if (py::isinstance<py::str>(modeObj))
+    {
+        std::string s = modeObj.cast<std::string>();
+        std::transform(s.begin(), s.end(), s.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (s == "soccar") return GAME_MODE_SOCCAR;
+        if (s == "hoops")  return GAME_MODE_HOOPS;
+        throw py::value_error("game_mode must be 'soccar' or 'hoops'");
+    }
+    if (py::isinstance<py::int_>(modeObj) && !py::isinstance<py::bool_>(modeObj))
+    {
+        const int v = modeObj.cast<int>();
+        if (v == GAME_MODE_SOCCAR) return GAME_MODE_SOCCAR;
+        if (v == GAME_MODE_HOOPS)  return GAME_MODE_HOOPS;
+        throw py::value_error("game_mode integer must be GAME_MODE_SOCCAR (0) or GAME_MODE_HOOPS (1)");
+    }
+    throw py::type_error("game_mode must be a string ('soccar' or 'hoops') or GameMode int");
+}
+
+static const char* gameModeName(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? "hoops" : "soccar";
+}
+
+static std::optional<BallPredHorizons> parseBallPredTicks(py::object obj)
+{
+    if (obj.is_none()) return std::nullopt;
+    if (!py::isinstance<py::sequence>(obj) || py::isinstance<py::str>(obj))
+    {
+        throw py::type_error("ball_prediction_ticks must be a sequence of 5 positive integers");
+    }
+    py::sequence seq = obj.cast<py::sequence>();
+    if (py::len(seq) != BALL_PRED_COUNT)
+    {
+        throw py::value_error("ball_prediction_ticks must have length 5");
+    }
+    BallPredHorizons h{};
+    int prev = 0;
+    for (int i = 0; i < BALL_PRED_COUNT; i++)
+    {
+        py::object item = seq[i];
+        if (!py::isinstance<py::int_>(item) || py::isinstance<py::bool_>(item))
+        {
+            throw py::type_error("ball_prediction_ticks entries must be integers");
+        }
+        const int v = item.cast<int>();
+        if (v <= prev)
+        {
+            throw py::value_error("ball_prediction_ticks must be strictly increasing positive integers");
+        }
+        h.ticks[i] = v;
+        prev = v;
+    }
+    return h;
+}
+
 // Accept a DLPack capsule or order a producer onto CARL's CUDA stream.
 static py::capsule toCapsule(py::object obj, cudaStream_t stream)
 {
@@ -108,6 +166,7 @@ class EnvWrapper
     EnvIO io;
     int frameskip;
     bool ballPrediction;
+    bool ballPredFresh = false;
     std::deque<PendingReset> pendingResets;
 
     void releaseResetInputs()
@@ -327,17 +386,24 @@ public:
         bool captureBallTouches,
         bool captureEvents,
         bool boostPadTimers,
-        bool ballPrediction)
-        : env(nSim, nBlue, nOrange, seed)
+        bool ballPrediction,
+        py::object gameModeObj,
+        py::object ballPredictionTicks)
+        : env(nSim, nBlue, nOrange, seed, parseGameMode(gameModeObj))
         , io(nSim, env.getNCars(), env.getStream(), invertOrange, normalize,
              previousControls, frameskip, captureBallTouches, captureEvents,
-             boostPadTimers)
+             boostPadTimers, env.getGameMode())
         , frameskip(frameskip)
         , ballPrediction(ballPrediction)
     {
         if (frameskip < 1)
         {
             throw py::value_error("frameskip must be at least 1");
+        }
+
+        if (auto parsed = parseBallPredTicks(ballPredictionTicks))
+        {
+            io.setBallPredHorizons(*parsed);
         }
 
         env.reset();
@@ -375,11 +441,20 @@ public:
         io.packTransitionObs(env.getDeviceState());
         if (ballPrediction)
         {
-            io.packTransitionBallPred(env.getDeviceState(), frameskip);
+            io.packTransitionBallPred(env.getDeviceState(), env.getDeviceArena(), frameskip);
         }
         env.resetDones(
             io.getMaxTicks(), io.getOvertimeTimeoutTicks(),
             io.getNoTouchTimeoutTicks(), io.events.buffer());
+        if (ballPrediction)
+        {
+            io.packBallPredForDones(env.getDeviceState(), env.getDeviceArena(), frameskip);
+            ballPredFresh = true;
+        }
+        else
+        {
+            ballPredFresh = false;
+        }
         io.packRawMatchState(env.getDeviceState());
         io.packObs(env.getDeviceState());
         io.packState(env.getDeviceState());
@@ -406,11 +481,20 @@ public:
         io.packTransitionObs(env.getDeviceState());
         if (ballPrediction)
         {
-            io.packTransitionBallPred(env.getDeviceState(), frameskip);
+            io.packTransitionBallPred(env.getDeviceState(), env.getDeviceArena(), frameskip);
         }
         env.resetDones(
             io.getMaxTicks(), io.getOvertimeTimeoutTicks(),
             io.getNoTouchTimeoutTicks(), io.events.buffer());
+        if (ballPrediction)
+        {
+            io.packBallPredForDones(env.getDeviceState(), env.getDeviceArena(), frameskip);
+            ballPredFresh = true;
+        }
+        else
+        {
+            ballPredFresh = false;
+        }
         io.packRawMatchState(env.getDeviceState());
         io.packObs(env.getDeviceState());
         io.packState(env.getDeviceState());
@@ -422,6 +506,8 @@ public:
     {
         releaseResetInputs();
 
+        ballPredFresh = false;
+        io.invalidateBallPredCache();
         env.reset();
         io.events.reset();
         io.packObs(env.getDeviceState());
@@ -433,8 +519,11 @@ public:
 
     void resetSelected(py::object mask)
     {
+        ballPredFresh = false;
         const auto selected = tensorData(mask, "mask", {env.getNSim()}, kDLBool, 8);
-        env.resetSelected(static_cast<const bool*>(data(selected.tensor)), io.events.buffer());
+        const auto* maskPtr = static_cast<const bool*>(data(selected.tensor));
+        io.invalidateBallPredCache(maskPtr);
+        env.resetSelected(maskPtr, io.events.buffer());
         io.packRawMatchState(env.getDeviceState());
         io.packObs(env.getDeviceState());
         io.packState(env.getDeviceState());
@@ -448,6 +537,7 @@ public:
         py::object angularVelocity,
         py::object simulationIndices)
     {
+        ballPredFresh = false;
         int nSelected = env.getNSim();
         std::optional<TensorView> selection;
         const int64_t* selected = nullptr;
@@ -718,6 +808,11 @@ public:
         }
 
         // Current outputs only: terminal successors/rewards/dones belong to step().
+        ballPredFresh = false;
+        if (!selected)
+        {
+            io.invalidateBallPredCache(mask);
+        }
         io.packObs(env.getDeviceState(), mask);
         io.packState(env.getDeviceState(), mask);
         io.packRawMatchState(env.getDeviceState(), mask);
@@ -761,6 +856,8 @@ public:
             reinterpret_cast<TeamReplayLane<Cars>*>(const_cast<char*>(bytes)), count);
         CUDA_CHECK(cudaGetLastError());
         if constexpr (restore) {
+            ballPredFresh = false;
+            io.invalidateBallPredCache();
             io.packObs(env.getDeviceState());
             io.packState(env.getDeviceState());
             io.packRawMatchState(env.getDeviceState());
@@ -824,7 +921,11 @@ public:
 
     py::object getBallPrediction()
     {
-        io.packBallPred(env.getDeviceState(), frameskip);
+        if (!ballPredFresh)
+        {
+            io.packBallPred(env.getDeviceState(), env.getDeviceArena(), frameskip);
+            ballPredFresh = true;
+        }
         return tensorToCapsule(io.getBallPredTensor());
     }
 
@@ -835,6 +936,30 @@ public:
             throw py::value_error("ball_prediction must be enabled to read transition ball predictions");
         }
         return tensorToCapsule(io.getTransitionBallPredTensor());
+    }
+
+    bool getBallPredictionCache() const
+    {
+        return io.getHoopsBallPredCacheEnabled();
+    }
+
+    void setBallPredictionCache(bool enabled)
+    {
+        ballPredFresh = false;
+        io.setHoopsBallPredCacheEnabled(enabled);
+    }
+
+    py::tuple getBallPredictionCacheStats() const
+    {
+        uint64_t checks = 0;
+        uint64_t hits = 0;
+        io.getHoopsBallPredCacheStats(checks, hits);
+        return py::make_tuple(checks, hits);
+    }
+
+    void resetBallPredictionCacheStats()
+    {
+        io.resetHoopsBallPredCacheStats();
     }
 
     py::object getState()
@@ -886,6 +1011,27 @@ public:
     int getActDim() const { return io.getActDim(); }
     int getNSim()   const { return env.getNSim();  }
     int getNCars()  const { return env.getNCars(); }
+    int getNBoostPads() const { return env.getNBoostPads(); }
+    std::string getGameMode() const { return gameModeName(env.getGameMode()); }
+    py::tuple getBoostPadPositions() const
+    {
+        const GameMode mode = env.getGameMode();
+        const int nPads = env.getNBoostPads();
+        py::tuple positions(nPads);
+        for (int pad = 0; pad < nPads; pad++)
+        {
+            const Vec3 pos = getBoostPad(mode, pad).pos;
+            positions[pad] = py::make_tuple(pos.x, pos.y, pos.z);
+        }
+        return positions;
+    }
+    py::tuple getBallPredictionTicks() const
+    {
+        const BallPredHorizons h = io.getBallPredHorizons(frameskip);
+        py::tuple out(BALL_PRED_COUNT);
+        for (int i = 0; i < BALL_PRED_COUNT; i++) out[i] = h.ticks[i];
+        return out;
+    }
     uintptr_t getStream() const
     {
         return reinterpret_cast<uintptr_t>(env.getStream());
@@ -940,6 +1086,7 @@ public:
         }
         io.events.resize(ticks);
         frameskip = ticks;
+        ballPredFresh = false;
     }
 };
 
@@ -1000,6 +1147,10 @@ PYBIND11_MODULE(_carl, m)
     m.attr("STATE_PER_CAR") = STATE_PER_CAR;
     m.attr("NUM_BOOST_PADS") = NUM_BOOST_PADS;
     m.attr("OBS_BOOST_PADS") = OBS_BOOST_PADS;
+    m.attr("HOOPS_NUM_BOOST_PADS") = HOOPS_NUM_BOOST_PADS;
+    m.attr("HOOPS_OBS_BOOST_PADS") = HOOPS_OBS_BOOST_PADS;
+    m.attr("GAME_MODE_SOCCAR") = static_cast<int>(GAME_MODE_SOCCAR);
+    m.attr("GAME_MODE_HOOPS") = static_cast<int>(GAME_MODE_HOOPS);
     m.attr("OBS_RELATIVE_EGO_BALL") = OBS_RELATIVE_EGO_BALL;
     m.attr("OBS_RELATIVE_PER_OTHER_CAR") = OBS_RELATIVE_PER_OTHER_CAR;
     m.attr("OBS_RELATIVE_GOALS") = OBS_RELATIVE_GOALS;
@@ -1057,11 +1208,22 @@ PYBIND11_MODULE(_carl, m)
     m.attr("CAR_REST_Z") = CAR_REST_Z;
     m.attr("BALL_REST_Z") = BALL_REST_Z;
     m.attr("BALL_KICKOFF_Z") = BALL_KICKOFF_Z;
+    m.attr("BALL_RADIUS") = BALL_RADIUS;
+    m.attr("HOOPS_BALL_REST_Z") = HOOPS_BALL_REST_Z;
+    m.attr("HOOPS_BALL_KICKOFF_Z") = HOOPS_BALL_KICKOFF_Z;
+    m.attr("HOOPS_BALL_RADIUS") = HOOPS_BALL_RADIUS;
     m.attr("ARENA_MIN") = py::make_tuple(ARENA_MIN.x, ARENA_MIN.y, ARENA_MIN.z);
     m.attr("ARENA_MAX") = py::make_tuple(ARENA_MAX.x, ARENA_MAX.y, ARENA_MAX.z);
+    m.attr("HOOPS_ARENA_MIN") = py::make_tuple(HOOPS_ARENA_MIN.x, HOOPS_ARENA_MIN.y, HOOPS_ARENA_MIN.z);
+    m.attr("HOOPS_ARENA_MAX") = py::make_tuple(HOOPS_ARENA_MAX.x, HOOPS_ARENA_MAX.y, HOOPS_ARENA_MAX.z);
+    m.attr("HOOPS_OBS_POSITION_SCALE") = py::make_tuple(
+        HOOPS_OBS_POSITION_SCALE.x, HOOPS_OBS_POSITION_SCALE.y, HOOPS_OBS_POSITION_SCALE.z);
     m.attr("SOCCAR_SIDE_WALL") = SOCCAR_SIDE_WALL;
     m.attr("SOCCAR_BACK_WALL") = SOCCAR_BACK_WALL;
     m.attr("SOCCAR_CEILING") = SOCCAR_CEILING;
+    m.attr("HOOPS_SIDE_WALL") = HOOPS_SIDE_WALL;
+    m.attr("HOOPS_BACK_WALL") = HOOPS_BACK_WALL;
+    m.attr("HOOPS_CEILING") = HOOPS_CEILING;
     m.attr("CAR_INTERNAL_SIZE") = static_cast<int>(CAR_INTERNAL_SIZE);
     m.attr("CAR_INT_ON_GROUND") = static_cast<int>(CAR_INT_ON_GROUND);
     m.attr("BOOST_MAX") = BOOST_MAX;
@@ -1073,6 +1235,14 @@ PYBIND11_MODULE(_carl, m)
         boostPadPositions[pad] = py::make_tuple(pos.x, pos.y, pos.z);
     }
     m.attr("BOOST_PAD_POSITIONS") = boostPadPositions;
+
+    py::tuple hoopsBoostPadPositions(HOOPS_NUM_BOOST_PADS);
+    for (int pad = 0; pad < HOOPS_NUM_BOOST_PADS; pad++)
+    {
+        const Vec3& pos = HOOPS_BOOST_PADS[pad].pos;
+        hoopsBoostPadPositions[pad] = py::make_tuple(pos.x, pos.y, pos.z);
+    }
+    m.attr("HOOPS_BOOST_PAD_POSITIONS") = hoopsBoostPadPositions;
 
     py::class_<EventState>(m, "EventState")
         .def("acquire", &EventState::acquire, py::arg("stream"))
@@ -1116,7 +1286,7 @@ PYBIND11_MODULE(_carl, m)
         });
 
     py::class_<EnvWrapper>(m, "Env")
-        .def(py::init<int, int, int, int, int, bool, bool, bool, bool, bool, bool, bool>(),
+        .def(py::init<int, int, int, int, int, bool, bool, bool, bool, bool, bool, bool, py::object, py::object>(),
              py::arg("n_sim"), py::arg("n_blue"),
              py::arg("n_orange"), py::arg("seed"),
              py::arg("frameskip") = 1,
@@ -1126,7 +1296,9 @@ PYBIND11_MODULE(_carl, m)
              py::arg("capture_ball_touches") = false,
              py::arg("capture_events") = false,
              py::arg("boost_pad_timers") = false,
-             py::arg("ball_prediction") = false)
+             py::arg("ball_prediction") = false,
+             py::arg("game_mode") = "soccar",
+             py::arg("ball_prediction_ticks") = py::none())
         .def_property_readonly("events", &EnvWrapper::getEvents,
              py::return_value_policy::reference_internal)
 
@@ -1201,11 +1373,19 @@ PYBIND11_MODULE(_carl, m)
                       &EnvWrapper::setNoTouchTimeoutTicks)
         .def_property("frameskip", &EnvWrapper::getFrameskip,
                       &EnvWrapper::setFrameskip)
+        .def_property("ball_prediction_cache", &EnvWrapper::getBallPredictionCache,
+                      &EnvWrapper::setBallPredictionCache)
+        .def("ball_prediction_cache_stats", &EnvWrapper::getBallPredictionCacheStats)
+        .def("reset_ball_prediction_cache_stats", &EnvWrapper::resetBallPredictionCacheStats)
 
         .def_property_readonly("obs_dim",     &EnvWrapper::getObsDim)
         .def_property_readonly("act_dim",     &EnvWrapper::getActDim)
         .def_property_readonly("action_nvec", &EnvWrapper::getActionNvec)
         .def_property_readonly("n_sim",       &EnvWrapper::getNSim)
         .def_property_readonly("n_cars",      &EnvWrapper::getNCars)
+        .def_property_readonly("game_mode",   &EnvWrapper::getGameMode)
+        .def_property_readonly("num_boost_pads", &EnvWrapper::getNBoostPads)
+        .def_property_readonly("boost_pad_positions", &EnvWrapper::getBoostPadPositions)
+        .def_property_readonly("ball_prediction_ticks", &EnvWrapper::getBallPredictionTicks)
         .def_property_readonly("stream",      &EnvWrapper::getStream);
 }

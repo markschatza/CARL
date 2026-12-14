@@ -213,6 +213,9 @@ class CMakeBuild(build_ext):
         asset_dest = dest / "assets"
         asset_dest.mkdir(parents=True, exist_ok=True)
         shutil.copy(Path("assets/arena.obj"), asset_dest / "arena.obj")
+        hoops_obj = Path("assets/hoops_arena.obj")
+        if hoops_obj.is_file():
+            shutil.copy(hoops_obj, asset_dest / "hoops_arena.obj")
 
         if getattr(self, "editable_mode", False):
             source_dest = Path("python") / "carl"

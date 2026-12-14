@@ -237,7 +237,7 @@ __global__ void boostPadKernel(GameState* __restrict__ state)
 {
     const int start = blockIdx.x * blockDim.x + threadIdx.x;
     const int stride = gridDim.x * blockDim.x;
-    const int slotCount = state->nSim * NUM_BOOST_PADS;
+    const int slotCount = state->nSim * state->nBoostPads;
 
     for (int slotIdx = start; slotIdx < slotCount; slotIdx += stride)
     {

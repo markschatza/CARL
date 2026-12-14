@@ -10,9 +10,27 @@
 
 struct ArenaMesh
 {
+    GameMode gameMode = GAME_MODE_SOCCAR;
     int nTris;
     int nVerts;
     int nCells;
+
+    Vec3 arenaMin;
+    Vec3 gridDims;
+    Vec3 cellSize;
+    int gridWidth;
+    int gridCross;
+
+    Vec3 ballGridDims;
+    Vec3 ballCellSize;
+    int ballGridWidth;
+    int ballGridCross;
+
+    int numAnalyticPlanes = 4;
+    Vec3 planeNormals[6];
+    float planeOffsets[6];
+    float ballRadius = BALL_COLLISION_RADIUS;
+    float ballArenaContactBreak = BALL_ARENA_CONTACT_BREAK_SOCCAR;
 
     DeviceArray<Vec3> verts;
     DeviceArray<Vec3> norms;
@@ -35,8 +53,9 @@ struct ArenaMesh
     DeviceArray<int> carTriIdx;
     DeviceArray<int> ballTriIdx;
     DeviceArray<int> prefix;
+    DeviceArray<int> ballPrefix;
 
-    ArenaMesh();
+    explicit ArenaMesh(GameMode mode = GAME_MODE_SOCCAR);
 
     CARL_D CARL_FI int numTrisInCell(int c) const
     {
@@ -51,20 +70,30 @@ struct ArenaMesh
         };
     }
 
-    CARL_HD CARL_FI Int3 aabbToCell3D(const Vec3& p)
+    CARL_HD CARL_FI Int3 aabbToCell3D(const Vec3& p) const
     {
-        return ((p - ARENA_MIN) / CELL_SIZE)
+        return ((p - arenaMin) / cellSize)
             .max(0.f)
-            .min(GRID_DIMS - 1.f)
+            .min(gridDims - 1.f)
             .toInt3();
     }
 
-    CARL_HD CARL_FI int cell3DToFlatIdx(const Int3& c)
+    CARL_HD CARL_FI int cell3DToFlatIdx(const Int3& c) const
     {
-        constexpr int WIDTH = (int)GRID_DIMS.x;
-        constexpr int CROSS = WIDTH * (int)GRID_DIMS.y;
+        return c.x + c.y * gridWidth + c.z * gridCross;
+    }
 
-        return c.x + c.y * WIDTH + c.z * CROSS;
+    CARL_HD CARL_FI Int3 aabbToBallCell3D(const Vec3& p) const
+    {
+        return ((p - arenaMin) / ballCellSize)
+            .max(0.f)
+            .min(ballGridDims - 1.f)
+            .toInt3();
+    }
+
+    CARL_HD CARL_FI int ballCell3DToFlatIdx(const Int3& c) const
+    {
+        return c.x + c.y * ballGridWidth + c.z * ballGridCross;
     }
 
     CARL_D CARL_FI Tri ldg(int tri) const

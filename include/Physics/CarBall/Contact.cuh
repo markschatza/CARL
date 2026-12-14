@@ -13,7 +13,9 @@ struct BallCarContact
 CARL_D CARL_FI BallCarContact sphereOBBContact(
     const Vec3& ballPos,
     const Vec3& carCen,
-    const Quat& carRot)
+    const Quat& carRot,
+    float ballRadius = BALL_RADIUS,
+    float contactBreak = CAR_BALL_CONTACT_BREAK)
 {
     BallCarContact contact{};
     const Vec3 localBall = carRot.toLocal(ballPos - carCen);
@@ -29,8 +31,8 @@ CARL_D CARL_FI BallCarContact sphereOBBContact(
 
     const Vec3 delta = localBall - clamped;
     const float distSq = delta.lenSq();
-    const float intersectDist = BALL_RADIUS + CAR_BALL_SHAPE_MARGIN;
-    const float acceptDist = intersectDist + CAR_BALL_CONTACT_BREAK;
+    const float intersectDist = ballRadius + CAR_BALL_SHAPE_MARGIN;
+    const float acceptDist = intersectDist + contactBreak;
 
     // Bullet clamps against the core box, then pushes out by its margin
     if (distSq > 1e-8f)

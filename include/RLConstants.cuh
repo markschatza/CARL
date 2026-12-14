@@ -15,6 +15,14 @@ CARL_CONSTEXPR Vec3 WORLD_Y = { 0.f, 1.f, 0.f };
 CARL_CONSTEXPR Vec3 WORLD_Z = { 0.f, 0.f, 1.f };
 CARL_CONSTEXPR Vec3 WORLD_AXES[3] = { WORLD_X, WORLD_Y, WORLD_Z };
 
+// --- Game mode ---
+
+enum GameMode : int
+{
+    GAME_MODE_SOCCAR = 0,
+    GAME_MODE_HOOPS  = 1
+};
+
 // --- Arena dimensions ---
 
 CARL_CONSTEXPR Vec3 ARENA_MIN = { -4108.f, -6000.f,  -14.f };
@@ -22,8 +30,18 @@ CARL_CONSTEXPR Vec3 ARENA_MAX = {  4108.f,  6000.f, 2076.f };
 CARL_CONSTEXPR Vec3 OBS_POSITION_SCALE = {
     ARENA_MAX.x, ARENA_MAX.y, ARENA_MAX.z
 };
+CARL_CONSTEXPR Vec3 HOOPS_ARENA_MIN = { -3030.f, -3760.f,  -14.f };
+CARL_CONSTEXPR Vec3 HOOPS_ARENA_MAX = {  3030.f,  3760.f, 1860.f };
+CARL_CONSTEXPR Vec3 HOOPS_OBS_POSITION_SCALE = {
+    HOOPS_ARENA_MAX.x, HOOPS_ARENA_MAX.y, HOOPS_ARENA_MAX.z
+};
 CARL_CONSTEXPR Vec3 ARENA_PLANE_NORMALS[4] = {
     WORLD_Z, { 0.f, 0.f, -1.f }, WORLD_X, { -1.f, 0.f, 0.f }
+};
+CARL_CONSTEXPR Vec3 ARENA_PLANE_NORMALS_6[6] = {
+    WORLD_Z, { 0.f, 0.f, -1.f },
+    WORLD_X, { -1.f, 0.f, 0.f },
+    WORLD_Y, { 0.f, -1.f, 0.f }
 };
 
 // --- Car dimensions ---
@@ -41,6 +59,12 @@ constexpr float CAR_RESPAWN_Z = 36.f;
 constexpr float BALL_REST_Z = 93.15f;
 constexpr float BALL_KICKOFF_Z = 92.75f;
 constexpr float BALL_COLLISION_RADIUS = 91.25f;
+
+constexpr float HOOPS_BALL_REST_Z = 98.3738f;
+constexpr float HOOPS_BALL_KICKOFF_Z = 93.15f;
+constexpr float HOOPS_BALL_COLLISION_RADIUS = 96.3831f;
+constexpr int   HOOPS_BALL_LAUNCH_TICKS = 32;  // 32/120 = 0.2667s >= 0.265s delay, fires on tick 33
+constexpr float HOOPS_BALL_LAUNCH_VEL_Z = 1000.f;
 
 // --- Spawn locations ---
 
@@ -64,11 +88,28 @@ CARL_CONSTEXPR CarSpawn RESPAWN_LOCATIONS[4] = {
     { -2688.f, -4608.f, CAR_REST_Z, PI_2 * 1 }   // Right outside
 };
 
+CARL_CONSTEXPR CarSpawn HOOPS_KICKOFF_LOCATIONS[5] = {
+    { -1536.f, -3072.f, CAR_REST_Z, PI_2 },  // Far left
+    {  1536.f, -3072.f, CAR_REST_Z, PI_2 },  // Far right
+    {  -256.f, -2816.f, CAR_REST_Z, PI_2 },  // Front left
+    {   256.f, -2816.f, CAR_REST_Z, PI_2 },  // Front right
+    {     0.f, -3200.f, CAR_REST_Z, PI_2 }   // Back center
+};
+
+CARL_CONSTEXPR CarSpawn HOOPS_RESPAWN_LOCATIONS[4] = {
+    {  1920.f, -3072.f, CAR_REST_Z, PI_2 },  // Left outside
+    {  1152.f, -3072.f, CAR_REST_Z, PI_2 },  // Left inside
+    { -1152.f, -3072.f, CAR_REST_Z, PI_2 },  // Right inside
+    { -1920.f, -3072.f, CAR_REST_Z, PI_2 }   // Right outside
+};
+
 extern CARL_D CARL_C int KICKOFF_PERMUTATIONS[120][4];
 
 // --- Boost pads ---
 
 constexpr int NUM_BOOST_PADS = 34;
+constexpr int HOOPS_NUM_BOOST_PADS = 20;
+constexpr int MAX_BOOST_PADS = NUM_BOOST_PADS;
 constexpr float BOOST_MAX = 100.f;
 constexpr float BOOST_SPAWN_AMOUNT = BOOST_MAX / 3.f;
 
@@ -221,11 +262,19 @@ constexpr float BALL_INERTIA =
     0.4f * BALL_MASS * BALL_RADIUS * BALL_RADIUS;
 constexpr float BALL_INV_INERTIA = 1.f / BALL_INERTIA;
 
+constexpr float HOOPS_BALL_RADIUS = HOOPS_BALL_COLLISION_RADIUS;
+constexpr float HOOPS_BALL_INERTIA =
+    0.4f * BALL_MASS * HOOPS_BALL_RADIUS * HOOPS_BALL_RADIUS;
+constexpr float HOOPS_BALL_INV_INERTIA = 1.f / HOOPS_BALL_INERTIA;
+
 // --- Car-ball collision ---
 
 constexpr float CAR_BALL_RESTITUTION = 0.f;
 constexpr float CAR_BALL_FRICTION = 2.f;
 constexpr float CAR_BALL_CONTACT_BREAK = 1.825f;
+constexpr float HOOPS_CAR_BALL_CONTACT_BREAK = 0.02f * HOOPS_BALL_RADIUS;
+constexpr float BALL_ARENA_CONTACT_BREAK_SOCCAR = 1.905f;
+constexpr float HOOPS_BALL_ARENA_CONTACT_BREAK = 0.02f * HOOPS_BALL_RADIUS + 0.08f;
 constexpr float CAR_BALL_SHAPE_MARGIN = CAR_SHAPE_MARGIN;
 constexpr CARL_D Vec3 CAR_BALL_SOLVER_HALF_EX = {
     CAR_HALF_EX.x + CAR_BALL_SHAPE_MARGIN,
@@ -250,6 +299,53 @@ constexpr float SOCCAR_CEILING = 2048.f;
 constexpr float SOCCAR_GOAL_CENTER_Y = SOCCAR_BACK_WALL;
 constexpr float SOCCAR_GOAL_CENTER_Z = 321.3875f;
 constexpr float SOCCAR_GOAL_SCORE_BASE_THRESHOLD_Y = 5124.25f;
+
+constexpr float HOOPS_SIDE_WALL = 8900.f / 3.f;  // 2966.6667f
+constexpr float HOOPS_BACK_WALL = 3581.f;
+constexpr float HOOPS_CEILING = 1820.f;
+constexpr float HOOPS_GOAL_CENTER_Y = 3232.f;
+constexpr float HOOPS_GOAL_CENTER_Z = 365.f;
+constexpr float HOOPS_GOAL_SCORE_THRESHOLD_Z = 270.f;
+constexpr float HOOPS_GOAL_SCORE_Y_SCALE = 0.9f;
+constexpr float HOOPS_GOAL_SCORE_CENTER_Y = 2770.f;
+constexpr float HOOPS_GOAL_SCORE_RADIUS = 716.f;
+
+// --- Mode helpers ---
+
+CARL_HD CARL_FI int modeNumBoostPads(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? HOOPS_NUM_BOOST_PADS : NUM_BOOST_PADS;
+}
+
+CARL_HD CARL_FI float modeBallRadius(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? HOOPS_BALL_COLLISION_RADIUS : BALL_COLLISION_RADIUS;
+}
+
+CARL_HD CARL_FI float modeBallInvInertia(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? HOOPS_BALL_INV_INERTIA : BALL_INV_INERTIA;
+}
+
+CARL_HD CARL_FI float modeBallKickoffZ(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? HOOPS_BALL_KICKOFF_Z : BALL_KICKOFF_Z;
+}
+
+CARL_HD CARL_FI float modeBallArenaContactBreak(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? HOOPS_BALL_ARENA_CONTACT_BREAK : BALL_ARENA_CONTACT_BREAK_SOCCAR;
+}
+
+CARL_HD CARL_FI float modeCarBallContactBreak(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? HOOPS_CAR_BALL_CONTACT_BREAK : CAR_BALL_CONTACT_BREAK;
+}
+
+CARL_HD CARL_FI Vec3 modeObsPositionScale(GameMode mode)
+{
+    return mode == GAME_MODE_HOOPS ? HOOPS_OBS_POSITION_SCALE : OBS_POSITION_SCALE;
+}
 
 // --- Steering curves ---
 

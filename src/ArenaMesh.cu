@@ -12,8 +12,248 @@
 #include "Arena/BroadPhaseGrid.cuh"
 #include "Arena/EdgeInfo.cuh"
 
-ArenaMesh::ArenaMesh()
+namespace
 {
+struct HoopsHostGeometry
+{
+    std::vector<Vec3> verts;
+    std::vector<Int3> tris;
+    std::vector<Vec3> norms;
+    std::vector<Vec3> aabbMin;
+    std::vector<Vec3> aabbMax;
+    std::vector<Int3> cellLow;
+    std::vector<int>  carTriIdx;
+    std::vector<int>  ballTriIdx;
+    std::vector<int>  prefix;
+    std::vector<int>  ballPrefix;
+    std::vector<Vec3> triAngs;
+    std::vector<Vec3> nativeAngles;
+    std::vector<int>  nativeFlags;
+    std::vector<int>  nativeMesh;
+    std::vector<int>  nativeOrder;
+    std::vector<Vec3> nativeVerts[3];
+};
+
+HoopsHostGeometry buildHoopsGeometry()
+{
+    const auto groups = parseGroupedObj("CARL_HOOPS_ARENA_OBJ", "hoops_arena.obj");
+    HoopsHostGeometry g;
+
+    for (const ObjMeshGroup& group : groups)
+    {
+        const int vertOffset = (int)g.verts.size();
+        const auto groupNorms = triNormals(group.verts, group.tris);
+        const auto [groupMin, groupMax] = triBounds(group.verts, group.tris);
+        const auto groupAngles = buildEdgeAngles(group.verts, group.tris, groupNorms);
+
+        g.verts.insert(g.verts.end(), group.verts.begin(), group.verts.end());
+
+        for (int i = 0; i < (int)group.tris.size(); i++)
+        {
+            const Int3 localTri = group.tris[i];
+            const Int3 globalTri = {
+                localTri.x + vertOffset,
+                localTri.y + vertOffset,
+                localTri.z + vertOffset
+            };
+            g.tris.push_back(globalTri);
+            g.norms.push_back(groupNorms[i]);
+            g.aabbMin.push_back(groupMin[i]);
+            g.aabbMax.push_back(groupMax[i]);
+            g.triAngs.push_back(groupAngles[i]);
+
+            // Convert per-mesh edge angles (edge = end - start) to Bullet's native
+            // convention (edgeDir = start - end, bit e = convex edge).
+            Vec3 nAng = Vec3::fill(BOUNDARY_EDGE_ANGLE);
+            int nFlag = 0;
+            for (int e = 0; e < 3; e++)
+            {
+                const float a = groupAngles[i][e];
+                if (fabsf(a) < BOUNDARY_EDGE_ANGLE)
+                {
+                    nAng[e] = -a;
+                    if (a > 0.f) nFlag |= (1 << e);
+                }
+            }
+            g.nativeAngles.push_back(nAng);
+            g.nativeFlags.push_back(nFlag);
+            g.nativeMesh.push_back(group.meshId);
+            g.nativeOrder.push_back(group.meshId >= 0 ? i : -1);
+
+            for (int j = 0; j < 3; j++)
+            {
+                g.nativeVerts[j].push_back(
+                    group.verts[triangleVertex(localTri, j)] * .02f);
+            }
+        }
+    }
+
+    g.cellLow = triCellLows(g.aabbMin, HOOPS_ARENA_MIN, HOOPS_GRID_DIMS, HOOPS_CELL_SIZE);
+
+    // Build the car broadphase grid, excluding Hoops net meshes (mesh_2, mesh_3).
+    // In Rocket League / RocketSim, Hoops nets are ball-only: cars pass through
+    // them (chassis SAT and wheel suspension raycasts), while still colliding with
+    // the rims (mesh_0, mesh_1), walls/corners (mesh_4..11), and plane quads (-1).
+    const int cWidth = (int)HOOPS_GRID_DIMS.x;
+    const int cCross = cWidth * (int)HOOPS_GRID_DIMS.y;
+    const int cCells = cCross * (int)HOOPS_GRID_DIMS.z;
+    std::vector<std::vector<int>> carCells(cCells);
+
+    for (int i = 0; i < (int)g.tris.size(); i++)
+    {
+        if (g.nativeMesh[i] == 2 || g.nativeMesh[i] == 3) continue;
+        const Int3 lo = g.cellLow[i];
+        const Int3 hi = aabbToCell3D(
+            g.aabbMax[i] + Vec3::fill(64.f), HOOPS_ARENA_MIN, HOOPS_GRID_DIMS, HOOPS_CELL_SIZE);
+
+        for (int x = lo.x; x <= hi.x; x++)
+        for (int y = lo.y; y <= hi.y; y++)
+        for (int z = lo.z; z <= hi.z; z++)
+        {
+            carCells[cell3DToFlatIdx({ x, y, z }, cWidth, cCross)].push_back(i);
+        }
+    }
+
+    g.prefix.assign(cCells + 1, 0);
+    for (int c = 0; c < cCells; c++)
+    {
+        g.prefix[c + 1] = g.prefix[c] + (int)carCells[c].size();
+    }
+
+    g.carTriIdx.resize(g.prefix.back());
+    for (int c = 0; c < cCells; c++)
+    {
+        std::copy(carCells[c].begin(), carCells[c].end(), g.carTriIdx.begin() + g.prefix[c]);
+    }
+
+    // Build a fine, unpadded broadphase grid dedicated to ball-mesh queries
+    // (excludes synthetic nativeMesh < 0 plane quads).
+    const int bWidth = (int)HOOPS_BALL_GRID_DIMS.x;
+    const int bCross = bWidth * (int)HOOPS_BALL_GRID_DIMS.y;
+    const int bCells = bCross * (int)HOOPS_BALL_GRID_DIMS.z;
+    std::vector<std::vector<int>> ballCells(bCells);
+
+    for (int i = 0; i < (int)g.tris.size(); i++)
+    {
+        if (g.nativeMesh[i] < 0) continue;
+        const Int3 lo = aabbToCell3D(
+            g.aabbMin[i], HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
+        const Int3 hi = aabbToCell3D(
+            g.aabbMax[i], HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
+
+        for (int x = lo.x; x <= hi.x; x++)
+        for (int y = lo.y; y <= hi.y; y++)
+        for (int z = lo.z; z <= hi.z; z++)
+        {
+            ballCells[cell3DToFlatIdx({ x, y, z }, bWidth, bCross)].push_back(i);
+        }
+    }
+
+    const auto nativeOrderLess = [&](int a, int b)
+    {
+        return g.nativeMesh[a] * 10000 + g.nativeOrder[a]
+             < g.nativeMesh[b] * 10000 + g.nativeOrder[b];
+    };
+
+    g.ballPrefix.assign(bCells + 1, 0);
+    for (int c = 0; c < bCells; c++)
+    {
+        std::sort(ballCells[c].begin(), ballCells[c].end(), nativeOrderLess);
+        g.ballPrefix[c + 1] = g.ballPrefix[c] + (int)ballCells[c].size();
+    }
+
+    g.ballTriIdx.resize(g.ballPrefix.back());
+    for (int c = 0; c < bCells; c++)
+    {
+        std::copy(ballCells[c].begin(), ballCells[c].end(), g.ballTriIdx.begin() + g.ballPrefix[c]);
+    }
+
+    return g;
+}
+}  // namespace
+
+ArenaMesh::ArenaMesh(GameMode mode)
+    : gameMode(mode)
+{
+    if (mode == GAME_MODE_HOOPS)
+    {
+        static const HoopsHostGeometry g = buildHoopsGeometry();
+
+        arenaMin = HOOPS_ARENA_MIN;
+        gridDims = HOOPS_GRID_DIMS;
+        cellSize = HOOPS_CELL_SIZE;
+        gridWidth = (int)HOOPS_GRID_DIMS.x;
+        gridCross = gridWidth * (int)HOOPS_GRID_DIMS.y;
+
+        ballGridDims = HOOPS_BALL_GRID_DIMS;
+        ballCellSize = HOOPS_BALL_CELL_SIZE;
+        ballGridWidth = (int)HOOPS_BALL_GRID_DIMS.x;
+        ballGridCross = ballGridWidth * (int)HOOPS_BALL_GRID_DIMS.y;
+
+        numAnalyticPlanes = 6;
+        for (int p = 0; p < 6; p++) planeNormals[p] = ARENA_PLANE_NORMALS_6[p];
+        planeOffsets[0] = 0.f;
+        planeOffsets[1] = -HOOPS_CEILING;
+        planeOffsets[2] = -HOOPS_SIDE_WALL;
+        planeOffsets[3] = -HOOPS_SIDE_WALL;
+        planeOffsets[4] = -HOOPS_BACK_WALL;
+        planeOffsets[5] = -HOOPS_BACK_WALL;
+
+        ballRadius = HOOPS_BALL_COLLISION_RADIUS;
+        ballArenaContactBreak = HOOPS_BALL_ARENA_CONTACT_BREAK;
+
+        nTris  = (int)g.tris.size();
+        nVerts = (int)g.verts.size();
+        nCells = (int)HOOPS_GRID_DIMS.prod();
+
+        verts = DeviceArray(g.verts);
+        norms = DeviceArray(g.norms);
+        tris  = DeviceArray(g.tris);
+
+        aabbMin = DeviceArray(g.aabbMin);
+        aabbMax = DeviceArray(g.aabbMax);
+        cellLow = DeviceArray(g.cellLow);
+
+        carTriIdx = DeviceArray(g.carTriIdx);
+        ballTriIdx = DeviceArray(g.ballTriIdx);
+        prefix = DeviceArray(g.prefix);
+        ballPrefix = DeviceArray(g.ballPrefix);
+
+        triAngs = DeviceArray(g.triAngs);
+        nativeEdgeAngles = DeviceArray(g.nativeAngles);
+        nativeEdgeFlags = DeviceArray(g.nativeFlags);
+        nativeMesh = DeviceArray(g.nativeMesh);
+        nativeOrder = DeviceArray(g.nativeOrder);
+        nativeV0 = DeviceArray(g.nativeVerts[0]);
+        nativeV1 = DeviceArray(g.nativeVerts[1]);
+        nativeV2 = DeviceArray(g.nativeVerts[2]);
+        hasNativeMetadata = true;
+        return;
+    }
+
+    arenaMin = ARENA_MIN;
+    gridDims = GRID_DIMS;
+    cellSize = CELL_SIZE;
+    gridWidth = (int)GRID_DIMS.x;
+    gridCross = gridWidth * (int)GRID_DIMS.y;
+
+    ballGridDims = GRID_DIMS;
+    ballCellSize = CELL_SIZE;
+    ballGridWidth = gridWidth;
+    ballGridCross = gridCross;
+
+    numAnalyticPlanes = 4;
+    for (int p = 0; p < 4; p++) planeNormals[p] = ARENA_PLANE_NORMALS[p];
+    planeOffsets[0] = 0.f;
+    planeOffsets[1] = -2044.f;
+    planeOffsets[2] = -SOCCAR_SIDE_WALL;
+    planeOffsets[3] = -SOCCAR_SIDE_WALL;
+    planeOffsets[4] = 0.f;
+    planeOffsets[5] = 0.f;
+
+    ballRadius = BALL_COLLISION_RADIUS;
+    ballArenaContactBreak = BALL_ARENA_CONTACT_BREAK_SOCCAR;
+
     static const auto geometry  = parseObj();
     const auto& [hVerts, hTris] = geometry;
 
@@ -122,4 +362,5 @@ ArenaMesh::ArenaMesh()
     }
 
     ballTriIdx = DeviceArray(ballIndices);
+    ballPrefix = DeviceArray(hPrefix);
 }

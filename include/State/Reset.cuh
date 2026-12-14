@@ -5,17 +5,25 @@
 #include "../RLConstants.cuh"
 #include "../Cuda/Random.cuh"
 
-CARL_D CARL_FI void resetBall(BallState* __restrict__ ball, int simIdx)
+CARL_D CARL_FI void resetBall(BallState* __restrict__ ball, int simIdx, GameMode mode = GAME_MODE_SOCCAR)
 {
-    ball->pos[simIdx] = { 0.f, 0.f, BALL_KICKOFF_Z };
+    ball->pos[simIdx] = { 0.f, 0.f, modeBallKickoffZ(mode) };
     ball->vel[simIdx] = Vec3::zero();
     ball->ang[simIdx] = Vec3::zero();
     ball->integrationValid[simIdx] = 0;
+    ball->hoopsLaunchTicks[simIdx] = 0;
 }
 
-CARL_D CARL_FI void resetCar(CarState* __restrict__ cars, int carIdx, int locIdx, bool invert)
+CARL_D CARL_FI void resetCar(
+    CarState* __restrict__ cars,
+    int carIdx,
+    int locIdx,
+    bool invert,
+    GameMode mode = GAME_MODE_SOCCAR)
 {
-    CarSpawn loc = KICKOFF_LOCATIONS[locIdx % 5];
+    const CarSpawn loc = (mode == GAME_MODE_HOOPS)
+        ? HOOPS_KICKOFF_LOCATIONS[locIdx % 5]
+        : KICKOFF_LOCATIONS[locIdx % 5];
 
     // Orange mirrors both horizontal coordinates and rotates by half a turn
     float x   = invert ? -loc.x       : loc.x;
@@ -62,7 +70,7 @@ CARL_D CARL_FI void resetToKickoff(GameState* __restrict__ state, int simIdx)
     const int permIdx = randomIndex(seed, 120);
     const int* carLocs = KICKOFF_PERMUTATIONS[permIdx];
 
-    resetBall(&state->ball, simIdx);
+    resetBall(&state->ball, simIdx, state->gameMode);
 
     #pragma unroll 2
     for (int team = 0; team < 2; team++)
@@ -75,7 +83,7 @@ CARL_D CARL_FI void resetToKickoff(GameState* __restrict__ state, int simIdx)
             const int locIdx = carLocs[i];
             const int carIdx = simIdx * nCars + (team * nBlue + i);
 
-            resetCar(&state->cars, carIdx, locIdx, invert);
+            resetCar(&state->cars, carIdx, locIdx, invert, state->gameMode);
         }
     }
 }
@@ -138,9 +146,10 @@ CARL_D CARL_FI void resetEpisode(
         space->ccMan.count[pairBase + pair] = 0;
     }
 
-    for (int pad = 0; pad < NUM_BOOST_PADS; pad++)
+    const int nPads = state->nBoostPads;
+    for (int pad = 0; pad < nPads; pad++)
     {
-        state->boostPadCooldowns[simIdx * NUM_BOOST_PADS + pad] = 0.f;
+        state->boostPadCooldowns[simIdx * nPads + pad] = 0.f;
     }
 }
 

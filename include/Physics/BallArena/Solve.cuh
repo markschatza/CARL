@@ -62,7 +62,7 @@ CARL_D CARL_FI Vec3 solveBallArena(
         ballWasHit |= ballHitOnPreviousTick(hitTick, state->laneTick(ballIdx));
     }
 
-    solveBallArenaContacts(body, contacts, count, ballWasHit);
+    solveBallArenaContacts(body, contacts, count, ballWasHit, state->ballInvInertia());
 
     state->ball.vel[ballIdx] = body.vel;
     state->ball.ang[ballIdx] = body.ang;
@@ -79,17 +79,42 @@ CARL_D CARL_FI void solveBallForSim(
     EventBuffer events = {})
 {
     const int ballIdx = simIdx;
-    const Vec3 ballVel = state->ball.vel[ballIdx];
+    Vec3 ballVel = state->ball.vel[ballIdx];
     const Vec3 ballAng = state->ball.ang[ballIdx];
-    const bool sleeping = ballVel.lenSq() == 0.f && ballAng.lenSq() == 0.f;
+    bool sleeping = ballVel.lenSq() == 0.f && ballAng.lenSq() == 0.f;
+
+    auto& ball = state->ball;
+    const Vec3 exportedPos = ball.pos[ballIdx];
+
+    if (state->isHoops())
+    {
+        if (sleeping && exportedPos.x == 0.f && exportedPos.y == 0.f)
+        {
+            const int waitTicks = ball.hoopsLaunchTicks[ballIdx];
+            if (waitTicks >= HOOPS_BALL_LAUNCH_TICKS)
+            {
+                ballVel = { 0.f, 0.f, HOOPS_BALL_LAUNCH_VEL_Z };
+                ball.vel[ballIdx] = ballVel;
+                ball.integrationValid[ballIdx] = 0;
+                ball.hoopsLaunchTicks[ballIdx] = 0;
+                sleeping = false;
+            }
+            else
+            {
+                ball.hoopsLaunchTicks[ballIdx] = waitTicks + 1;
+            }
+        }
+        else
+        {
+            ball.hoopsLaunchTicks[ballIdx] = 0;
+        }
+    }
 
     if (events.enabled())
     {
         events.ballSpeedBefore[simIdx] = ballVel.len();
     }
 
-    auto& ball = state->ball;
-    const Vec3 exportedPos = ball.pos[ballIdx];
     const bool valid = ball.integrationValid[ballIdx] != 0;
 
     // Reuse native-unit state unless an external caller changed the exported state

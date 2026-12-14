@@ -140,14 +140,19 @@ class CARLObservation(_CARLTensor):
     """A tensor observation with named views into CARL's packed layout."""
 
     _n_cars: int
+    _n_boost_pads: int
 
     @staticmethod
     def from_tensor(
         tensor: th.Tensor,
         n_cars: int,
+        n_boost_pads: int | None = None,
     ) -> CARLObservation:
         observation = tensor.as_subclass(CARLObservation)
         observation._n_cars = n_cars
+        observation._n_boost_pads = (
+            carl.NUM_BOOST_PADS if n_boost_pads is None else int(n_boost_pads)
+        )
         return observation
 
     @property
@@ -234,23 +239,27 @@ class CARLObservation(_CARLTensor):
         return self.cars.is_boosting
 
     @property
+    def n_boost_pads(self) -> int:
+        return self._n_boost_pads
+
+    @property
     def boost_pad_active(self) -> th.Tensor:
-        end = self.car_end + carl.NUM_BOOST_PADS
+        end = self.car_end + self._n_boost_pads
         return self[..., self.car_end:end] > 0
 
     @property
     def boost_pad_distance(self) -> th.Tensor:
-        start = self.car_end + carl.NUM_BOOST_PADS
-        return self[..., start:start + carl.NUM_BOOST_PADS]
+        start = self.car_end + self._n_boost_pads
+        return self[..., start:start + self._n_boost_pads]
 
     @property
     def ego_ball_relative(self) -> th.Tensor:
-        start = self.car_end + carl.OBS_BOOST_PADS
+        start = self.car_end + 2 * self._n_boost_pads
         return self[..., start:start + carl.OBS_RELATIVE_EGO_BALL]
 
     @property
     def ego_other_relative(self) -> th.Tensor:
-        start = self.car_end + carl.OBS_BOOST_PADS + carl.OBS_RELATIVE_EGO_BALL
+        start = self.car_end + 2 * self._n_boost_pads + carl.OBS_RELATIVE_EGO_BALL
         end = start + carl.OBS_RELATIVE_PER_OTHER_CAR * (self._n_cars - 1)
 
         return self[..., start:end].view(
@@ -261,7 +270,7 @@ class CARLObservation(_CARLTensor):
 
     @property
     def _goal_start(self) -> int:
-        return (self.car_end + carl.OBS_BOOST_PADS + carl.OBS_RELATIVE_EGO_BALL
+        return (self.car_end + 2 * self._n_boost_pads + carl.OBS_RELATIVE_EGO_BALL
                 + carl.OBS_RELATIVE_PER_OTHER_CAR * (self._n_cars - 1))
 
     @property
@@ -406,14 +415,22 @@ class CARLResetState:
         if not reset_mask[indices].all() or th.unique(indices).numel() != len(indices):
             raise ValueError("simulation_indices must be unique and selected for reset")
 
-    def physical(self) -> tuple[CARLBall, CARLCars]:
+    def physical(
+        self,
+        position_scale_values: tuple[float, float, float] | None = None,
+    ) -> tuple[CARLBall, CARLCars]:
         if not self.normalized:
             return self.ball, self.cars
 
         ball = CARLBall.from_tensor(self.ball.clone())
         cars = CARLCars.from_tensor(self.cars.clone(), self.cars.n_cars)
 
-        position_scale = ball.position.new_tensor(carl.OBS_POSITION_SCALE)
+        scale_tuple = (
+            carl.OBS_POSITION_SCALE
+            if position_scale_values is None
+            else position_scale_values
+        )
+        position_scale = ball.position.new_tensor(scale_tuple)
 
         ball.position.mul_(position_scale)
         ball.velocity.mul_(carl.BALL_MAX_SPEED)
@@ -443,7 +460,8 @@ class CarlState:
         team_sign:           th.Tensor,
     ) -> "CarlState":
         car_end = carl.OBS_BALL + carl.STATE_PER_CAR * n_cars
-        expected = car_end + carl.NUM_BOOST_PADS
+        n_pads = int(boost_pad_positions.shape[0])
+        expected = car_end + n_pads
 
         if raw.ndim != 2 or raw.shape[1] != expected:
             raise ValueError(

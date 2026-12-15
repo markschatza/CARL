@@ -183,6 +183,10 @@ class EnvWrapper
 
     void destroyStepGraphs()
     {
+        if (stepGraphExec || continuousStepGraphExec)
+        {
+            CUDA_CHECK(cudaStreamSynchronize(env.getStream()));
+        }
         if (stepGraphExec)
         {
             CUDA_CHECK(cudaGraphExecDestroy(stepGraphExec));

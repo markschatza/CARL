@@ -148,7 +148,8 @@ public:
         GameState* d_state,
         ArenaMesh* d_arena,
         int frameskip,
-        const bool* activeMask = nullptr);
+        const bool* activeMask = nullptr,
+        int advanceTicks = 0);
     void packTransitionBallPred(GameState* d_state, ArenaMesh* d_arena, int frameskip);
     void copyTransitionBallPredToCurrent();
     void packBallPredForDones(GameState* d_state, ArenaMesh* d_arena, int frameskip);

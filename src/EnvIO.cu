@@ -797,14 +797,15 @@ void EnvIO::packBallPred(
     GameState* d_state,
     ArenaMesh* d_arena,
     int frameskip,
-    const bool* activeMask)
+    const bool* activeMask,
+    int advanceTicks)
 {
     ensureBallPredAllocated();
     const BallPredHorizons horizons = getBallPredHorizons(frameskip);
 
     if (gameMode == GAME_MODE_HOOPS && hoopsBallPredCacheEnabled)
     {
-        packBallPredHoopsCached(d_state, d_arena, horizons, d_ballPred, activeMask, 0);
+        packBallPredHoopsCached(d_state, d_arena, horizons, d_ballPred, activeMask, advanceTicks);
         return;
     }
 

@@ -157,7 +157,9 @@ class EnvWrapper
     EnvIO io;
     int frameskip;
     bool ballPrediction;
+    bool transitionBallPrediction;
     bool ballPredFresh = false;
+    int pendingBallPredAdvance = 0;
     bool packState;
     bool transitionObsDoneOnly;
     std::deque<PendingReset> pendingResets;
@@ -218,7 +220,7 @@ class EnvWrapper
         io.packTransitionObs(
             env.getDeviceState(),
             transitionObsDoneOnly ? io.getDones() : nullptr);
-        if (ballPrediction)
+        if (ballPrediction && transitionBallPrediction)
         {
             io.packTransitionBallPred(env.getDeviceState(), env.getDeviceArena(), frameskip);
         }
@@ -227,7 +229,16 @@ class EnvWrapper
             io.getNoTouchTimeoutTicks(), io.events.buffer());
         if (ballPrediction)
         {
-            io.packBallPredForDones(env.getDeviceState(), env.getDeviceArena(), frameskip);
+            if (transitionBallPrediction)
+            {
+                io.packBallPredForDones(env.getDeviceState(), env.getDeviceArena(), frameskip);
+            }
+            else
+            {
+                io.invalidateBallPredCache(io.getDones());
+                ballPredFresh = false;
+                pendingBallPredAdvance += frameskip;
+            }
         }
         io.packRawMatchState(env.getDeviceState());
         io.packObs(env.getDeviceState());
@@ -266,13 +277,13 @@ class EnvWrapper
         if (graphExec)
         {
             CUDA_CHECK(cudaGraphLaunch(graphExec, env.getStream()));
-            ballPredFresh = ballPrediction;
+            ballPredFresh = ballPrediction && transitionBallPrediction;
             return;
         }
 #endif
 
         runStepBody(continuous);
-        ballPredFresh = ballPrediction;
+        ballPredFresh = ballPrediction && transitionBallPrediction;
     }
 
     void releaseResetInputs()
@@ -499,13 +510,15 @@ public:
         py::object gameModeObj,
         py::object ballPredictionTicks,
         bool packState,
-        bool transitionObsDoneOnly)
+        bool transitionObsDoneOnly,
+        bool transitionBallPrediction)
         : env(nSim, nBlue, nOrange, seed, parseGameMode(gameModeObj))
         , io(nSim, env.getNCars(), env.getStream(), invertOrange, normalize,
              previousControls, frameskip, captureBallTouches, captureEvents,
              boostPadTimers, env.getGameMode())
         , frameskip(frameskip)
         , ballPrediction(ballPrediction)
+        , transitionBallPrediction(transitionBallPrediction)
         , packState(packState)
         , transitionObsDoneOnly(transitionObsDoneOnly)
     {
@@ -1042,7 +1055,8 @@ public:
     {
         if (!ballPredFresh)
         {
-            io.packBallPred(env.getDeviceState(), env.getDeviceArena(), frameskip);
+            io.packBallPred(env.getDeviceState(), env.getDeviceArena(), frameskip, nullptr, pendingBallPredAdvance);
+            pendingBallPredAdvance = 0;
             ballPredFresh = true;
         }
         return tensorToCapsule(io.getBallPredTensor());
@@ -1434,7 +1448,7 @@ PYBIND11_MODULE(_carl, m)
         });
 
     py::class_<EnvWrapper>(m, "Env")
-        .def(py::init<int, int, int, int, int, bool, bool, bool, bool, bool, bool, bool, py::object, py::object, bool, bool>(),
+        .def(py::init<int, int, int, int, int, bool, bool, bool, bool, bool, bool, bool, py::object, py::object, bool, bool, bool>(),
              py::arg("n_sim"), py::arg("n_blue"),
              py::arg("n_orange"), py::arg("seed"),
              py::arg("frameskip") = 1,
@@ -1448,7 +1462,8 @@ PYBIND11_MODULE(_carl, m)
              py::arg("game_mode") = "soccar",
              py::arg("ball_prediction_ticks") = py::none(),
              py::arg("pack_state") = true,
-             py::arg("transition_obs_done_only") = false)
+             py::arg("transition_obs_done_only") = false,
+             py::arg("transition_ball_prediction") = true)
         .def_property_readonly("events", &EnvWrapper::getEvents,
              py::return_value_policy::reference_internal)
 

@@ -39,6 +39,68 @@ CARL_D CARL_NI Vec3 finishBallArenaContacts4(
     return body.pushVel;
 }
 
+CARL_D CARL_NI Vec3 solveBallArenaNativeSlow(
+    GameState* state,
+    ArenaMesh* arena,
+    int ballIdx,
+    const Vec3& preSolveVel,
+    const Vec3& velNoExt,
+    bool sleeping,
+    EventBuffer events)
+{
+    BallArenaSolverBody body = {
+        state->ball.pos[ballIdx],
+        preSolveVel,
+        velNoExt,
+        state->ball.ang[ballIdx],
+        Vec3::zero(),
+        Vec3::zero(),
+        Vec3::zero(),
+        Vec3::zero()
+    };
+
+    BallArenaContact contacts[MAX_BALL_ARENA_CONTACTS];
+    const int count = gatherBallArenaContacts(contacts, body.pos, arena);
+
+    if (events.enabled())
+    {
+        int surfaces = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            const Vec3 normal = contacts[i].normal.norm();
+            surfaces |= arenaSurface(normal);
+        }
+
+        events.ballSurface(ballIdx, surfaces);
+    }
+
+    if (sleeping) return Vec3::zero();
+
+    if (count == 0)
+    {
+        state->ball.vel[ballIdx] = preSolveVel;
+        return Vec3::zero();
+    }
+
+    bool ballWasHit = false;
+    const int carBase = ballIdx * state->nCars;
+
+    for (int carOffset = 0; carOffset < state->nCars; carOffset++)
+    {
+        const int hitTick = __ldg(&state->cars.ballHitTick[carBase + carOffset]);
+        ballWasHit |= ballHitOnPreviousTick(hitTick, state->laneTick(ballIdx));
+    }
+
+    solveBallArenaContacts<MAX_BALL_ARENA_CONTACTS>(
+        body, contacts, count, ballWasHit, state->ballInvInertia());
+
+    state->ball.vel[ballIdx] = body.vel;
+    state->ball.ang[ballIdx] = body.ang;
+
+    return body.pushVel;
+}
+
 template <bool NativeMetadata>
 CARL_D CARL_FI Vec3 solveBallArenaImpl(
     GameState* state,
@@ -52,57 +114,22 @@ CARL_D CARL_FI Vec3 solveBallArenaImpl(
 {
     if constexpr (NativeMetadata)
     {
-        BallArenaSolverBody body = {
-            state->ball.pos[ballIdx],
-            preSolveVel,
-            velNoExt,
-            state->ball.ang[ballIdx],
-            Vec3::zero(),
-            Vec3::zero(),
-            Vec3::zero(),
-            Vec3::zero()
-        };
-
-        BallArenaContact contacts[MAX_BALL_ARENA_CONTACTS];
-        const int count = gatherBallArenaContacts(contacts, body.pos, arena);
-
-        if (events.enabled())
+        if (state->isHoops())
         {
-            int surfaces = 0;
-
-            for (int i = 0; i < count; i++)
+            const Vec3 p = state->ball.pos[ballIdx];
+            const float ax = fabsf(p.x);
+            const float ay = fabsf(p.y);
+            const bool nearRim = ax < 1130.f && ay > 1880.f && p.z < 510.f;
+            if (!nearRim && ax < 2600.f && ay < 3220.f
+                && (ax + ay) < 5000.f && p.z > 105.f && p.z < 1715.f)
             {
-                const Vec3 normal = contacts[i].normal.norm();
-                surfaces |= arenaSurface(normal);
+                if (events.enabled()) events.ballSurface(ballIdx, 0);
+                if (!sleeping) state->ball.vel[ballIdx] = preSolveVel;
+                return Vec3::zero();
             }
-
-            events.ballSurface(ballIdx, surfaces);
         }
-
-        if (sleeping) return Vec3::zero();
-
-        if (count == 0)
-        {
-            state->ball.vel[ballIdx] = preSolveVel;
-            return Vec3::zero();
-        }
-
-        bool ballWasHit = false;
-        const int carBase = ballIdx * state->nCars;
-
-        for (int carOffset = 0; carOffset < state->nCars; carOffset++)
-        {
-            const int hitTick = __ldg(&state->cars.ballHitTick[carBase + carOffset]);
-            ballWasHit |= ballHitOnPreviousTick(hitTick, state->laneTick(ballIdx));
-        }
-
-        solveBallArenaContacts<MAX_BALL_ARENA_CONTACTS>(
-            body, contacts, count, ballWasHit, state->ballInvInertia());
-
-        state->ball.vel[ballIdx] = body.vel;
-        state->ball.ang[ballIdx] = body.ang;
-
-        return body.pushVel;
+        return solveBallArenaNativeSlow(
+            state, arena, ballIdx, preSolveVel, velNoExt, sleeping, events);
     }
     else
     {

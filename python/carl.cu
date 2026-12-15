@@ -164,10 +164,8 @@ class EnvWrapper
     bool transitionObsDoneOnly;
     std::deque<PendingReset> pendingResets;
     std::vector<cudaEvent_t> eventPool;
-#ifndef CARL_USE_HIP
     cudaGraphExec_t stepGraphExec = nullptr;
     cudaGraphExec_t continuousStepGraphExec = nullptr;
-#endif
 
     cudaEvent_t acquireEvent()
     {
@@ -185,7 +183,6 @@ class EnvWrapper
 
     void destroyStepGraphs()
     {
-#ifndef CARL_USE_HIP
         if (stepGraphExec)
         {
             CUDA_CHECK(cudaGraphExecDestroy(stepGraphExec));
@@ -196,7 +193,6 @@ class EnvWrapper
             CUDA_CHECK(cudaGraphExecDestroy(continuousStepGraphExec));
             continuousStepGraphExec = nullptr;
         }
-#endif
     }
 
     void runStepBody(bool continuous)
@@ -237,7 +233,6 @@ class EnvWrapper
             {
                 io.invalidateBallPredCache(io.getDones());
                 ballPredFresh = false;
-                pendingBallPredAdvance += frameskip;
             }
         }
         io.packRawMatchState(env.getDeviceState());
@@ -250,7 +245,6 @@ class EnvWrapper
         io.events.waitForConsumers();
         if (ballPrediction) io.ensureBallPredReady(frameskip);
 
-#ifndef CARL_USE_HIP
         cudaGraphExec_t& graphExec = continuous
             ? continuousStepGraphExec
             : stepGraphExec;
@@ -278,12 +272,19 @@ class EnvWrapper
         {
             CUDA_CHECK(cudaGraphLaunch(graphExec, env.getStream()));
             ballPredFresh = ballPrediction && transitionBallPrediction;
+            if (ballPrediction && !transitionBallPrediction)
+            {
+                pendingBallPredAdvance += frameskip;
+            }
             return;
         }
-#endif
 
         runStepBody(continuous);
         ballPredFresh = ballPrediction && transitionBallPrediction;
+        if (ballPrediction && !transitionBallPrediction)
+        {
+            pendingBallPredAdvance += frameskip;
+        }
     }
 
     void releaseResetInputs()
@@ -593,6 +594,7 @@ public:
         releaseResetInputs();
 
         ballPredFresh = false;
+        pendingBallPredAdvance = 0;
         io.invalidateBallPredCache();
         env.reset();
         io.events.reset();

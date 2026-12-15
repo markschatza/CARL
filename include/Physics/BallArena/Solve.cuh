@@ -101,6 +101,63 @@ CARL_D CARL_NI Vec3 solveBallArenaNativeSlow(
     return body.pushVel;
 }
 
+CARL_D CARL_NI Vec3 solveBallArenaHoopsAnalytic(
+    GameState* state,
+    int ballIdx,
+    const Vec3& pos,
+    const Vec3& preSolveVel,
+    const Vec3& velNoExt,
+    bool sleeping,
+    EventBuffer events)
+{
+    BallArenaContact contacts[6];
+    const int count = gatherAnalyticHoopsContacts(contacts, pos);
+
+    if (events.enabled())
+    {
+        int surfaces = 0;
+        for (int i = 0; i < count; i++)
+        {
+            surfaces |= arenaSurface(contacts[i].normal);
+        }
+        events.ballSurface(ballIdx, surfaces);
+    }
+
+    if (sleeping) return Vec3::zero();
+
+    if (count == 0)
+    {
+        state->ball.vel[ballIdx] = preSolveVel;
+        return Vec3::zero();
+    }
+
+    BallArenaSolverBody body = {
+        pos,
+        preSolveVel,
+        velNoExt,
+        state->ball.ang[ballIdx],
+        Vec3::zero(),
+        Vec3::zero(),
+        Vec3::zero(),
+        Vec3::zero()
+    };
+
+    bool ballWasHit = false;
+    const int carBase = ballIdx * state->nCars;
+    for (int carOffset = 0; carOffset < state->nCars; carOffset++)
+    {
+        const int hitTick = __ldg(&state->cars.ballHitTick[carBase + carOffset]);
+        ballWasHit |= ballHitOnPreviousTick(hitTick, state->laneTick(ballIdx));
+    }
+
+    solveBallArenaContacts<6>(body, contacts, count, ballWasHit, HOOPS_BALL_INV_INERTIA);
+
+    state->ball.vel[ballIdx] = body.vel;
+    state->ball.ang[ballIdx] = body.ang;
+
+    return body.pushVel;
+}
+
 template <bool NativeMetadata>
 CARL_D CARL_FI Vec3 solveBallArenaImpl(
     GameState* state,
@@ -127,6 +184,8 @@ CARL_D CARL_FI Vec3 solveBallArenaImpl(
                 if (!sleeping) state->ball.vel[ballIdx] = preSolveVel;
                 return Vec3::zero();
             }
+            return solveBallArenaHoopsAnalytic(
+                state, ballIdx, p, preSolveVel, velNoExt, sleeping, events);
         }
         return solveBallArenaNativeSlow(
             state, arena, ballIdx, preSolveVel, velNoExt, sleeping, events);

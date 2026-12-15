@@ -77,6 +77,7 @@ private:
     unsigned long long* d_hoopsCacheStats = nullptr;
     int                 hoopsCacheLen = 0;
     int                 hoopsCacheMaxTick = 0;
+    int                 hoopsCacheStride = 1;
     bool                hoopsCacheAllocated = false;
     bool                hoopsBallPredCacheEnabled = true;
 
@@ -89,7 +90,7 @@ private:
     int64_t carTouchShape[2];
 
     void ensureBallPredAllocated();
-    void ensureHoopsCacheAllocated(int maxTick);
+    void ensureHoopsCacheAllocated(int maxTick, int stride);
     void freeHoopsCache();
     void packBallPredHoopsCached(
         GameState* d_state,

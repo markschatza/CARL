@@ -822,3 +822,94 @@ CARL_D CARL_FI int gatherBallArenaContacts(
         ? finishNativeBallArenaContacts(contacts, count, center, arena, maxContacts)
         : count;
 }
+
+
+CARL_D CARL_FI int gatherAnalyticHoopsContacts(
+    BallArenaContact* contacts,
+    const Vec3& center)
+{
+    int count = 0;
+    const float r = HOOPS_BALL_COLLISION_RADIUS;
+    const float cb = HOOPS_BALL_ARENA_CONTACT_BREAK;
+    const float ax = fabsf(center.x);
+    const float ay = fabsf(center.y);
+    const float sx = center.x >= 0.f ? 1.f : -1.f;
+    const float sy = center.y >= 0.f ? 1.f : -1.f;
+
+    const float distSide = HOOPS_SIDE_WALL - ax;
+    const float distBack = HOOPS_BACK_WALL - ay;
+    const float distCorner = (5500.f - (ax + ay)) * SQRT_1_2;
+
+    float wallDist = distSide;
+    Vec3 wn = { -sx, 0.f, 0.f };
+    if (distBack < wallDist) { wallDist = distBack; wn = { 0.f, -sy, 0.f }; }
+    if (distCorner < wallDist) { wallDist = distCorner; wn = { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }; }
+
+    constexpr float R_FLOOR = 256.f;
+    constexpr float R_CEIL = 256.f;
+    auto push = [&](const Vec3& n, float depth) {
+        if (depth > -cb && count < 6) {
+            contacts[count++] = { center - n * (r - depth), n * -r, n, depth };
+        }
+    };
+
+    if (center.z < R_FLOOR && wallDist < R_FLOOR)
+    {
+        const float u = R_FLOOR - wallDist;
+        const float v = R_FLOOR - center.z;
+        const float d = sqrtf(u * u + v * v);
+        if (d > 1e-4f) push((wn * u + WORLD_Z * v) * (1.f / d), r - (R_FLOOR - d));
+    }
+    else if (center.z > (HOOPS_CEILING - R_CEIL) && wallDist < R_CEIL)
+    {
+        const float u = R_CEIL - wallDist;
+        const float v = center.z - (HOOPS_CEILING - R_CEIL);
+        const float d = sqrtf(u * u + v * v);
+        if (d > 1e-4f) push((wn * u - WORLD_Z * v) * (1.f / d), r - (R_CEIL - d));
+    }
+    else
+    {
+        push(WORLD_Z, r - center.z);
+        push({ 0.f, 0.f, -1.f }, r - (HOOPS_CEILING - center.z));
+        push({ -sx, 0.f, 0.f }, r - distSide);
+        push({ 0.f, -sy, 0.f }, r - distBack);
+        push({ -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }, r - distCorner);
+    }
+
+    // Analytic Hoops rim torus + net wall (matches Dunk House rim/net at y=+-3078, z=365)
+    if (ax < 1125.f && ay > 1885.f && center.z < 505.f)
+    {
+        const float rimCy = sy * (HOOPS_GOAL_SCORE_CENTER_Y / HOOPS_GOAL_SCORE_Y_SCALE);
+        const float dx = center.x;
+        const float dy = (center.y - rimCy) * HOOPS_GOAL_SCORE_Y_SCALE;
+        const float rad = sqrtf(dx * dx + dy * dy);
+        constexpr float RIM_R = 755.f;
+        constexpr float RIM_Z = 365.f;
+        constexpr float RIM_TUBE = 30.f;
+        if (rad > 1e-4f)
+        {
+            const float invR = 1.f / rad;
+            const float dr = rad - RIM_R;
+            const float dz = center.z - RIM_Z;
+            const float tubeDist = sqrtf(dr * dr + dz * dz);
+            if (tubeDist > 1e-4f && tubeDist < (r + RIM_TUBE + cb))
+            {
+                const float invT = 1.f / tubeDist;
+                const float nr = dr * invT;
+                const float nz = dz * invT;
+                Vec3 n = { nr * dx * invR, nr * dy * invR * HOOPS_GOAL_SCORE_Y_SCALE, nz };
+                const float nl = n.lenSq();
+                if (nl > 1e-8f) push(n * rsqrtf(nl), (r + RIM_TUBE) - tubeDist);
+            }
+            // Net wall below rim (z < 354, exterior and interior hoop cylinder)
+            if (center.z < 354.f && fabsf(dr) < (r + RIM_TUBE + cb))
+            {
+                const float sideSign = dr >= 0.f ? 1.f : -1.f;
+                Vec3 n = { sideSign * dx * invR, sideSign * dy * invR * HOOPS_GOAL_SCORE_Y_SCALE, 0.f };
+                const float nl = n.lenSq();
+                if (nl > 1e-8f) push(n * rsqrtf(nl), (r + RIM_TUBE) - fabsf(dr));
+            }
+        }
+    }
+    return count;
+}

@@ -299,95 +299,6 @@ CARL_D CARL_FI bool hoopsBallNearRim(const Vec3& pos)
     return false; // test pure analytic speed
 }
 
-CARL_D CARL_FI int gatherAnalyticHoopsContacts(
-    BallArenaContact* contacts,
-    const Vec3& center)
-{
-    int count = 0;
-    const float r = HOOPS_BALL_COLLISION_RADIUS;
-    const float cb = HOOPS_BALL_ARENA_CONTACT_BREAK;
-    const float ax = fabsf(center.x);
-    const float ay = fabsf(center.y);
-    const float sx = center.x >= 0.f ? 1.f : -1.f;
-    const float sy = center.y >= 0.f ? 1.f : -1.f;
-
-    const float distSide = HOOPS_SIDE_WALL - ax;
-    const float distBack = HOOPS_BACK_WALL - ay;
-    const float distCorner = (5500.f - (ax + ay)) * SQRT_1_2;
-
-    float wallDist = distSide;
-    Vec3 wn = { -sx, 0.f, 0.f };
-    if (distBack < wallDist) { wallDist = distBack; wn = { 0.f, -sy, 0.f }; }
-    if (distCorner < wallDist) { wallDist = distCorner; wn = { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }; }
-
-    constexpr float R_FLOOR = 256.f;
-    constexpr float R_CEIL = 256.f;
-    auto push = [&](const Vec3& n, float depth) {
-        if (depth > -cb && count < 6) {
-            contacts[count++] = { center - n * (r - depth), n * -r, n, depth };
-        }
-    };
-
-    if (center.z < R_FLOOR && wallDist < R_FLOOR)
-    {
-        const float u = R_FLOOR - wallDist;
-        const float v = R_FLOOR - center.z;
-        const float d = sqrtf(u * u + v * v);
-        if (d > 1e-4f) push((wn * u + WORLD_Z * v) * (1.f / d), r - (R_FLOOR - d));
-    }
-    else if (center.z > (HOOPS_CEILING - R_CEIL) && wallDist < R_CEIL)
-    {
-        const float u = R_CEIL - wallDist;
-        const float v = center.z - (HOOPS_CEILING - R_CEIL);
-        const float d = sqrtf(u * u + v * v);
-        if (d > 1e-4f) push((wn * u - WORLD_Z * v) * (1.f / d), r - (R_CEIL - d));
-    }
-    else
-    {
-        push(WORLD_Z, r - center.z);
-        push({ 0.f, 0.f, -1.f }, r - (HOOPS_CEILING - center.z));
-        push({ -sx, 0.f, 0.f }, r - distSide);
-        push({ 0.f, -sy, 0.f }, r - distBack);
-        push({ -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }, r - distCorner);
-    }
-
-    // Analytic Hoops rim torus + net wall (matches Dunk House rim/net at y=+-3078, z=365)
-    if (ax < 1125.f && ay > 1885.f && center.z < 505.f)
-    {
-        const float rimCy = sy * (HOOPS_GOAL_SCORE_CENTER_Y / HOOPS_GOAL_SCORE_Y_SCALE);
-        const float dx = center.x;
-        const float dy = (center.y - rimCy) * HOOPS_GOAL_SCORE_Y_SCALE;
-        const float rad = sqrtf(dx * dx + dy * dy);
-        constexpr float RIM_R = 755.f;
-        constexpr float RIM_Z = 365.f;
-        constexpr float RIM_TUBE = 30.f;
-        if (rad > 1e-4f)
-        {
-            const float invR = 1.f / rad;
-            const float dr = rad - RIM_R;
-            const float dz = center.z - RIM_Z;
-            const float tubeDist = sqrtf(dr * dr + dz * dz);
-            if (tubeDist > 1e-4f && tubeDist < (r + RIM_TUBE + cb))
-            {
-                const float invT = 1.f / tubeDist;
-                const float nr = dr * invT;
-                const float nz = dz * invT;
-                Vec3 n = { nr * dx * invR, nr * dy * invR * HOOPS_GOAL_SCORE_Y_SCALE, nz };
-                const float nl = n.lenSq();
-                if (nl > 1e-8f) push(n * rsqrtf(nl), (r + RIM_TUBE) - tubeDist);
-            }
-            // Net exterior wall below rim (z < 354, outside hoop cylinder)
-            if (center.z < 354.f && dr > 0.f && dr < (r + RIM_TUBE + cb))
-            {
-                Vec3 n = { dx * invR, dy * invR * HOOPS_GOAL_SCORE_Y_SCALE, 0.f };
-                const float nl = n.lenSq();
-                if (nl > 1e-8f) push(n * rsqrtf(nl), (r + RIM_TUBE) - dr);
-            }
-        }
-    }
-    return count;
-}
-
 CARL_D CARL_NI void ballOnlyTickHoopsRimMesh(
     const Vec3& pos,
     const Vec3& dampedBT,
@@ -419,12 +330,41 @@ CARL_D CARL_NI void ballOnlyTickHoopsRimMesh(
     }
 }
 
+CARL_D CARL_NI void ballOnlyTickHoopsAnalyticContact(
+    const Vec3& pos,
+    const Vec3& dampedBT,
+    const Vec3& preSolveBT,
+    Vec3& posBT,
+    Vec3& velBT,
+    Vec3& ang)
+{
+    BallArenaContact contacts[6];
+    const int count = gatherAnalyticHoopsContacts(contacts, pos);
+    if (count == 0)
+    {
+        velBT = preSolveBT;
+        posBT = posBT + velBT * PHYS_DT;
+        return;
+    }
+    const Vec3 velNoExt = dampedBT * 50.f;
+    const Vec3 preSolveVel = preSolveBT * 50.f;
+    BallArenaSolverBody body = {
+        pos, preSolveVel, velNoExt, ang,
+        Vec3::zero(), Vec3::zero(), Vec3::zero(), Vec3::zero()
+    };
+    solveBallArenaContacts<6>(body, contacts, count, false, HOOPS_BALL_INV_INERTIA);
+    velBT = (body.vel - preSolveVel).lenSq() == 0.f ? preSolveBT : body.vel * .02f;
+    posBT = posBT + (body.pushVel * .02f) * PHYS_DT + velBT * PHYS_DT;
+    ang = body.ang;
+}
+
 CARL_D CARL_FI void ballOnlyTickHoops(
     Vec3& posBT,
     Vec3& velBT,
     Vec3& ang,
     int& hoopsLaunchTicks,
-    ArenaMesh* __restrict__ arena)
+    ArenaMesh* __restrict__ arena,
+    float dragFactor = powf(1.f - BALL_DRAG, PHYS_DT))
 {
     bool sleeping = velBT.lenSq() == 0.f && ang.lenSq() == 0.f;
     const Vec3 pos = posBT * 50.f;
@@ -457,49 +397,21 @@ CARL_D CARL_FI void ballOnlyTickHoops(
         return;
     }
 
-    const Vec3 dampedBT = velBT * powf(1.f - BALL_DRAG, PHYS_DT);
+    const Vec3 dampedBT = velBT * dragFactor;
     const Vec3 preSolveBT = dampedBT + (WORLD_GRAVITY * .02f) * PHYS_DT;
 
-    // Fast interior + register-only analytic Hoops SDF outside the rim/net box.
-    if (!hoopsBallNearRim(pos))
+    const float ax = fabsf(pos.x);
+    const float ay = fabsf(pos.y);
+    const bool nearRim = ax < 1125.f && ay > 1885.f && pos.z < 505.f;
+    if (!nearRim && ax < 2600.f && ay < 3220.f
+        && (ax + ay) < 5000.f && pos.z > 105.f && pos.z < 1715.f)
     {
-        const bool interior = fabsf(pos.x) < 2600.f
-            && fabsf(pos.y) < 3220.f
-            && (fabsf(pos.x) + fabsf(pos.y)) < 5000.f
-            && pos.z > 105.f
-            && pos.z < 1715.f;
-        if (interior)
-        {
-            velBT = preSolveBT;
-            posBT = posBT + velBT * PHYS_DT;
-        }
-        else
-        {
-            BallArenaContact contacts[6];
-            const int count = gatherAnalyticHoopsContacts(contacts, pos);
-            if (count == 0)
-            {
-                velBT = preSolveBT;
-                posBT = posBT + velBT * PHYS_DT;
-            }
-            else
-            {
-                const Vec3 velNoExt = dampedBT * 50.f;
-                const Vec3 preSolveVel = preSolveBT * 50.f;
-                BallArenaSolverBody body = {
-                    pos, preSolveVel, velNoExt, ang,
-                    Vec3::zero(), Vec3::zero(), Vec3::zero(), Vec3::zero()
-                };
-                solveBallArenaContacts<6>(body, contacts, count, false, HOOPS_BALL_INV_INERTIA);
-                velBT = (body.vel - preSolveVel).lenSq() == 0.f ? preSolveBT : body.vel * .02f;
-                posBT = posBT + (body.pushVel * .02f) * PHYS_DT + velBT * PHYS_DT;
-                ang = body.ang;
-            }
-        }
+        velBT = preSolveBT;
+        posBT = posBT + velBT * PHYS_DT;
     }
     else
     {
-        ballOnlyTickHoopsRimMesh(pos, dampedBT, preSolveBT, posBT, velBT, ang, arena);
+        ballOnlyTickHoopsAnalyticContact(pos, dampedBT, preSolveBT, posBT, velBT, ang);
     }
 
     const float maxVelBT = BALL_MAX_SPEED * .02f;
@@ -557,7 +469,7 @@ __global__ void ballPredDirectKernel(
     }
 }
 
-constexpr int HOOPS_BP_CACHE_EXTRA_TICKS = 256;
+constexpr int HOOPS_BP_CACHE_EXTRA_TICKS = 128;
 constexpr int HOOPS_BP_CACHE_BLOCK = 64;
 constexpr float HOOPS_BP_CACHE_POS_TOL_SQ = 1e-8f; // (1e-4 BT = 0.005 UU)^2
 constexpr float HOOPS_BP_CACHE_VEL_TOL_SQ = 1e-6f; // (1e-3 BT/s = 0.05 uu/s)^2
@@ -651,9 +563,8 @@ __global__ void hoopsBallPredCheckCacheKernel(
     int* __restrict__ dirtyCount,
     unsigned long long* __restrict__ cacheStats,
     int nSim,
-    int cacheLen,
-    int maxTick,
-    int advanceTicks,
+    int maxOffsetSlot,
+    int advanceSlots,
     const bool* __restrict__ activeMask)
 {
     __shared__ int s_dirtyCount;
@@ -679,8 +590,8 @@ __global__ void hoopsBallPredCheckCacheKernel(
     {
         if (cacheValid[simIdx] != 0)
         {
-            const int nextOffset = cacheOffset[simIdx] + advanceTicks;
-            if (nextOffset >= 0 && nextOffset + maxTick <= cacheLen)
+            const int nextOffset = cacheOffset[simIdx] + advanceSlots;
+            if (nextOffset >= 0 && nextOffset <= maxOffsetSlot)
             {
                 Vec3 pBT, vBT, a;
                 int launchTicks = 0;
@@ -754,11 +665,12 @@ __global__ void hoopsBallPredRefillCacheKernel(
     const int* __restrict__ dirtyIndices,
     const int* __restrict__ dirtyCount,
     int nSim,
-    int cacheLen)
+    int cacheSlots,
+    int maxOffsetSlot,
+    int cacheStride)
 {
-    // Spread sparse dirty sims across distinct blocks/CUs first (zero intra-wavefront
-    // divergence when dirtyCount <= gridDim.x), while keeping 100% occupancy on bulk refills.
-    const int idx = threadIdx.x * gridDim.x + blockIdx.x;
+    // Contiguous mapping gives 100% SIMD lane utilization now that ballOnlyTickHoops is pure analytic.
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     const int count = *dirtyCount;
     if (idx >= count) return;
 
@@ -768,19 +680,29 @@ __global__ void hoopsBallPredRefillCacheKernel(
     loadBallPredictionState(state, simIdx, pBT, vBT, a, hoopsLaunchTicks);
 
     const size_t stride = static_cast<size_t>(nSim);
+    const float dragFactor = powf(1.f - BALL_DRAG, PHYS_DT);
     cachePosBT[simIdx] = pBT;
     cacheVelBT[simIdx] = vBT;
     cacheAng[simIdx] = a;
     cacheLaunch[simIdx] = clampLaunchTicksByte(hoopsLaunchTicks);
 
-    for (int tick = 1; tick <= cacheLen; tick++)
+    for (int slotIdx = 1; slotIdx <= cacheSlots; slotIdx++)
     {
-        ballOnlyTickHoops(pBT, vBT, a, hoopsLaunchTicks, arena);
-        const size_t slot = static_cast<size_t>(tick) * stride + simIdx;
+        if (!(vBT.lenSq() == 0.f && a.lenSq() == 0.f && (pBT.x != 0.f || pBT.y != 0.f)))
+        {
+            for (int s = 0; s < cacheStride; s++)
+            {
+                ballOnlyTickHoops(pBT, vBT, a, hoopsLaunchTicks, arena, dragFactor);
+            }
+        }
+        const size_t slot = static_cast<size_t>(slotIdx) * stride + simIdx;
         cachePosBT[slot] = pBT;
         cacheVelBT[slot] = vBT;
-        cacheAng[slot] = a;
-        cacheLaunch[slot] = clampLaunchTicksByte(hoopsLaunchTicks);
+        if (slotIdx <= maxOffsetSlot)
+        {
+            cacheAng[slot] = a;
+            cacheLaunch[slot] = clampLaunchTicksByte(hoopsLaunchTicks);
+        }
     }
 
     cacheOffset[simIdx] = 0;
@@ -793,6 +715,7 @@ __global__ void packBallPredFromCacheKernel(
     const Vec3* __restrict__ cacheVelBT,
     const int* __restrict__ cacheOffset,
     BallPredHorizons horizons,
+    int cacheStride,
     float* __restrict__ out,
     int nSim,
     int nCars,
@@ -815,7 +738,7 @@ __global__ void packBallPredFromCacheKernel(
 
     for (int k = 0; k < BALL_PRED_COUNT; k++)
     {
-        const size_t slot = static_cast<size_t>(offset + horizons.ticks[k]) * stride + simIdx;
+        const size_t slot = static_cast<size_t>(offset + horizons.ticks[k] / cacheStride) * stride + simIdx;
         const Vec3 p = observationVector(cachePosBT[slot] * 50.f, invert);
         const Vec3 v = observationVector(cacheVelBT[slot] * 50.f, invert);
         if (normalize)

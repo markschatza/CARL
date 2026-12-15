@@ -660,12 +660,24 @@ void EnvIO::freeHoopsCache()
     d_hoopsCacheStats = nullptr;
     hoopsCacheLen = 0;
     hoopsCacheMaxTick = 0;
+    hoopsCacheStride = 1;
     hoopsCacheAllocated = false;
 }
 
-void EnvIO::ensureHoopsCacheAllocated(int maxTick)
+static int computeHoopsCacheStride(const BallPredHorizons& horizons, int advanceTicks)
 {
-    if (hoopsCacheAllocated && hoopsCacheMaxTick >= maxTick) return;
+    if ((HOOPS_BP_CACHE_EXTRA_TICKS % 8) != 0) return 1;
+    if (advanceTicks != 0 && (advanceTicks % 8) != 0) return 1;
+    for (int k = 0; k < BALL_PRED_COUNT; k++)
+    {
+        if ((horizons.ticks[k] % 8) != 0) return 1;
+    }
+    return 8;
+}
+
+void EnvIO::ensureHoopsCacheAllocated(int maxTick, int stride)
+{
+    if (hoopsCacheAllocated && hoopsCacheMaxTick >= maxTick && hoopsCacheStride == stride) return;
     if (hoopsCacheAllocated)
     {
         CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -673,13 +685,17 @@ void EnvIO::ensureHoopsCacheAllocated(int maxTick)
     }
 
     hoopsCacheMaxTick = maxTick;
+    hoopsCacheStride = stride;
     hoopsCacheLen = maxTick + HOOPS_BP_CACHE_EXTRA_TICKS;
-    const size_t totalSlots = static_cast<size_t>(hoopsCacheLen + 1) * static_cast<size_t>(nSim);
+    const int cacheSlots = hoopsCacheLen / stride;
+    const int angSlots = HOOPS_BP_CACHE_EXTRA_TICKS / stride;
+    const size_t totalSlots = static_cast<size_t>(cacheSlots + 1) * static_cast<size_t>(nSim);
+    const size_t totalAngSlots = static_cast<size_t>(angSlots + 1) * static_cast<size_t>(nSim);
 
     CUDA_CHECK(cudaMalloc(&d_hoopsCachePosBT, totalSlots * sizeof(Vec3)));
     CUDA_CHECK(cudaMalloc(&d_hoopsCacheVelBT, totalSlots * sizeof(Vec3)));
-    CUDA_CHECK(cudaMalloc(&d_hoopsCacheAng, totalSlots * sizeof(Vec3)));
-    CUDA_CHECK(cudaMalloc(&d_hoopsCacheLaunch, totalSlots * sizeof(uint8_t)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheAng, totalAngSlots * sizeof(Vec3)));
+    CUDA_CHECK(cudaMalloc(&d_hoopsCacheLaunch, totalAngSlots * sizeof(uint8_t)));
     CUDA_CHECK(cudaMalloc(&d_hoopsCacheOffset, static_cast<size_t>(nSim) * sizeof(int)));
     CUDA_CHECK(cudaMalloc(&d_hoopsCacheValid, static_cast<size_t>(nSim) * sizeof(uint8_t)));
     CUDA_CHECK(cudaMalloc(&d_hoopsDirtyIndices, static_cast<size_t>(nSim) * sizeof(int)));
@@ -748,7 +764,12 @@ void EnvIO::packBallPredHoopsCached(
     int advanceTicks)
 {
     const int maxTick = horizons.ticks[BALL_PRED_COUNT - 1];
-    ensureHoopsCacheAllocated(maxTick);
+    const int stride = computeHoopsCacheStride(horizons, advanceTicks);
+    ensureHoopsCacheAllocated(maxTick, stride);
+
+    const int cacheSlots = hoopsCacheLen / hoopsCacheStride;
+    const int maxOffsetSlot = (hoopsCacheLen - maxTick) / hoopsCacheStride;
+    const int advanceSlots = advanceTicks / hoopsCacheStride;
 
     CUDA_CHECK(cudaMemsetAsync(d_hoopsDirtyCount, 0, sizeof(int), stream));
 
@@ -760,7 +781,7 @@ void EnvIO::packBallPredHoopsCached(
         d_hoopsCachePosBT, d_hoopsCacheVelBT, d_hoopsCacheAng, d_hoopsCacheLaunch,
         d_hoopsCacheOffset, d_hoopsCacheValid,
         d_hoopsDirtyIndices, d_hoopsDirtyCount, d_hoopsCacheStats,
-        nSim, hoopsCacheLen, maxTick, advanceTicks, activeMask);
+        nSim, maxOffsetSlot, advanceSlots, activeMask);
     CUDA_CHECK(cudaGetLastError());
 
     const int refillBlock = 32;
@@ -770,13 +791,13 @@ void EnvIO::packBallPredHoopsCached(
         d_hoopsCachePosBT, d_hoopsCacheVelBT, d_hoopsCacheAng, d_hoopsCacheLaunch,
         d_hoopsCacheOffset, d_hoopsCacheValid,
         d_hoopsDirtyIndices, d_hoopsDirtyCount,
-        nSim, hoopsCacheLen);
+        nSim, cacheSlots, maxOffsetSlot, hoopsCacheStride);
     CUDA_CHECK(cudaGetLastError());
 
     packBallPredFromCacheKernel<<<perAgentConfig.gridDim,
         perAgentConfig.blockDim, 0, stream>>>(
         d_state, d_hoopsCachePosBT, d_hoopsCacheVelBT, d_hoopsCacheOffset,
-        horizons, d_out, nSim, nCars, invertOrange, normalize, activeMask);
+        horizons, hoopsCacheStride, d_out, nSim, nCars, invertOrange, normalize, activeMask);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -896,7 +917,7 @@ void EnvIO::ensureBallPredReady(int frameskip)
     if (gameMode == GAME_MODE_HOOPS && hoopsBallPredCacheEnabled)
     {
         const BallPredHorizons horizons = getBallPredHorizons(frameskip);
-        ensureHoopsCacheAllocated(horizons.ticks[BALL_PRED_COUNT - 1]);
+        ensureHoopsCacheAllocated(horizons.ticks[BALL_PRED_COUNT - 1], computeHoopsCacheStride(horizons, frameskip));
     }
 }
 

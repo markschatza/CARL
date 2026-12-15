@@ -211,6 +211,29 @@ CARL_D CARL_FI void solveBallArenaContacts(
 {
     if (count == 0) return;
 
+    if (count == 1)
+    {
+        const Vec3 relPos = contacts[0].relPos;
+        const bool splitCorrection = !ballWasHit || contacts[0].normal.z < 0.999f;
+        if (splitCorrection)
+        {
+            auto splitRow = makeBallArenaNormalRow(body, contacts[0], relPos, true, ballInvInertia);
+            resolveBallArenaSplit(body, splitRow, ballInvInertia);
+        }
+        auto normalRow = makeBallArenaNormalRow(body, contacts[0], relPos, false, ballInvInertia);
+        auto frictionRow = makeBallArenaFrictionRow(body, contacts[0], relPos, ballInvInertia);
+        resolveBallArenaNormal(body, normalRow, ballInvInertia);
+        const float maxImpulse = BALL_WORLD_FRICTION * normalRow.applied;
+        if (maxImpulse > 0.f)
+        {
+            resolveBallArenaFriction(body, frictionRow, maxImpulse, ballInvInertia);
+        }
+        body.vel = body.vel + body.deltaVel;
+        body.ang = body.ang + body.deltaAng;
+        clampBallArenaVelocity(body);
+        return;
+    }
+
     BallArenaSolverRow splitRows[MaxContacts];
     Vec3 totalNormal = Vec3::zero();
     float totalRadius = 0.f;

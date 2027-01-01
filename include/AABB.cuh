@@ -10,27 +10,27 @@ struct AABB
     Vec3 min, max;
 };
 
-CARL_HD CARL_FI Vec3 carAABBHalfEx(const CarPose& pose)
+CARL_HD CARL_FI Vec3 carAABBHalfEx(const CarPose& pose, const Vec3& halfEx = CAR_HALF_EX)
 {
     Vec3 rx = pose.rot.toWorld(WORLD_X);
     Vec3 ry = pose.rot.toWorld(WORLD_Y);
     Vec3 rz = pose.rot.toWorld(WORLD_Z);
 
-    return rx.abs() * CAR_HALF_EX.x + 
-           ry.abs() * CAR_HALF_EX.y + 
-           rz.abs() * CAR_HALF_EX.z;
+    return rx.abs() * halfEx.x + 
+           ry.abs() * halfEx.y + 
+           rz.abs() * halfEx.z;
 }
 
-CARL_HD CARL_FI AABB carAABB(const CarPose& pose)
+CARL_HD CARL_FI AABB carAABB(const CarPose& pose, const Vec3& halfEx = CAR_HALF_EX)
 {
-    Vec3 halfEx = carAABBHalfEx(pose);
-    return { pose.cen - halfEx, pose.cen + halfEx };
+    Vec3 h = carAABBHalfEx(pose, halfEx);
+    return { pose.cen - h, pose.cen + h };
 }
 
-CARL_HD CARL_FI Vec3 carAABBMin(const CarPose& pose)
+CARL_HD CARL_FI Vec3 carAABBMin(const CarPose& pose, const Vec3& halfEx = CAR_HALF_EX)
 {
-    Vec3 halfEx = carAABBHalfEx(pose);
-    return pose.cen - halfEx;
+    Vec3 h = carAABBHalfEx(pose, halfEx);
+    return pose.cen - h;
 }
 
 CARL_HD CARL_FI AABB sphereAABB(const Vec3& center, float radius)

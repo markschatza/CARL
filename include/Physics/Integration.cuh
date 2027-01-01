@@ -44,11 +44,12 @@ CARL_D CARL_FI void integrateCarState(
     Vec3& cen,
     Quat& rot,
     const Vec3& vel,
-    const Vec3& ang)
+    const Vec3& ang,
+    const Vec3& offsets = CAR_OFFSETS)
 {
     pos = pos + vel * PHYS_DT;
     rot = integrateQuat(rot, ang);
-    cen = pos + rot.toWorld(CAR_OFFSETS);
+    cen = pos + rot.toWorld(offsets);
 }
 
 CARL_D CARL_FI CarPose predictCarPose(
@@ -63,7 +64,8 @@ CARL_D CARL_FI CarPose predictCarPose(
     integrateCarState(
         pos, cen, rot,
         Vec3::ldg(state->cars.vel[carIdx]),
-        Vec3::ldg(state->cars.ang[carIdx]));
+        Vec3::ldg(state->cars.ang[carIdx]),
+        state->carHitbox(carIdx).offsets);
 
     return { cen, rot };
 }

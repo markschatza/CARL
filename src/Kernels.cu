@@ -150,6 +150,7 @@ __global__ void carDirectControlsKernel(
 }
 
 __global__ void carArenaClipKernel(
+    GameState* __restrict__ state,
     ArenaMesh* __restrict__ arena,
     Workspace* __restrict__ space)
 {
@@ -158,7 +159,7 @@ __global__ void carArenaClipKernel(
 
     for (int hitIdx = start; hitIdx < space->ctNrw.maxCarTriPairs; hitIdx += stride)
     {
-        carArenaClip(arena, space, hitIdx);
+        carArenaClip(state, arena, space, hitIdx);
     }
 }
 

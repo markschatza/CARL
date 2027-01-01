@@ -42,6 +42,20 @@ static const char* gameModeName(GameMode mode)
     return mode == GAME_MODE_HOOPS ? "hoops" : "soccar";
 }
 
+static HitboxType parseHitbox(py::object obj, const char* argName)
+{
+    if (py::isinstance<py::str>(obj))
+    {
+        std::string s = obj.cast<std::string>();
+        std::transform(s.begin(), s.end(), s.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (s == "octane")  return HITBOX_OCTANE;
+        if (s == "dominus") return HITBOX_DOMINUS;
+        throw py::value_error(std::string(argName) + " must be 'octane' or 'dominus'");
+    }
+    throw py::type_error(std::string(argName) + " must be a string ('octane' or 'dominus')");
+}
+
 static std::optional<BallPredHorizons> parseBallPredTicks(py::object obj)
 {
     if (obj.is_none()) return std::nullopt;
@@ -516,8 +530,12 @@ public:
         py::object ballPredictionTicks,
         bool packState,
         bool transitionObsDoneOnly,
-        bool transitionBallPrediction)
-        : env(nSim, nBlue, nOrange, seed, parseGameMode(gameModeObj))
+        bool transitionBallPrediction,
+        py::object blueHitboxObj,
+        py::object orangeHitboxObj)
+        : env(nSim, nBlue, nOrange, seed, parseGameMode(gameModeObj),
+              parseHitbox(blueHitboxObj, "blue_hitbox"),
+              parseHitbox(orangeHitboxObj, "orange_hitbox"))
         , io(nSim, env.getNCars(), env.getStream(), invertOrange, normalize,
              previousControls, frameskip, captureBallTouches, captureEvents,
              boostPadTimers, env.getGameMode())
@@ -1374,6 +1392,8 @@ PYBIND11_MODULE(_carl, m)
     m.attr("CAR_MAX_SPEED") = CAR_MAX_SPEED;
     m.attr("CAR_MAX_ANG_SPEED") = CAR_MAX_ANG_SPEED;
     m.attr("CAR_REST_Z") = CAR_REST_Z;
+    m.attr("HITBOX_OCTANE") = static_cast<int>(HITBOX_OCTANE);
+    m.attr("HITBOX_DOMINUS") = static_cast<int>(HITBOX_DOMINUS);
     m.attr("BALL_REST_Z") = BALL_REST_Z;
     m.attr("BALL_KICKOFF_Z") = BALL_KICKOFF_Z;
     m.attr("BALL_RADIUS") = BALL_RADIUS;
@@ -1454,7 +1474,7 @@ PYBIND11_MODULE(_carl, m)
         });
 
     py::class_<EnvWrapper>(m, "Env")
-        .def(py::init<int, int, int, int, int, bool, bool, bool, bool, bool, bool, bool, py::object, py::object, bool, bool, bool>(),
+        .def(py::init<int, int, int, int, int, bool, bool, bool, bool, bool, bool, bool, py::object, py::object, bool, bool, bool, py::object, py::object>(),
              py::arg("n_sim"), py::arg("n_blue"),
              py::arg("n_orange"), py::arg("seed"),
              py::arg("frameskip") = 1,
@@ -1469,7 +1489,9 @@ PYBIND11_MODULE(_carl, m)
              py::arg("ball_prediction_ticks") = py::none(),
              py::arg("pack_state") = true,
              py::arg("transition_obs_done_only") = false,
-             py::arg("transition_ball_prediction") = true)
+             py::arg("transition_ball_prediction") = true,
+             py::arg("blue_hitbox") = "octane",
+             py::arg("orange_hitbox") = "octane")
         .def_property_readonly("events", &EnvWrapper::getEvents,
              py::return_value_policy::reference_internal)
 

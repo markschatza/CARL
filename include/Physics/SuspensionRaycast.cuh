@@ -17,9 +17,9 @@ struct RayHit
 
 // --- Ray-shape intersection primitives ---
 
-CARL_D CARL_FI Vec3 suspRayStart(const CarPose& pose, int wheel)
+CARL_D CARL_FI Vec3 suspRayStart(const CarPose& pose, int wheel, const CarHitboxParams& hb)
 {
-    return pose.cen + pose.rot.toWorld(suspConnection(wheel));
+    return pose.cen + pose.rot.toWorld(suspConnection(wheel, hb));
 }
 
 CARL_D CARL_FI bool raySphereImpact(
@@ -139,6 +139,7 @@ CARL_D CARL_FI void setTriangleWheelHit(
 
 CARL_D CARL_FI void testTriangleWheels(
     const CarPose& pose,
+    const CarHitboxParams& hb,
     const Vec3& rayDir,
     const Vec3& v0,
     const Vec3& edge1,
@@ -156,7 +157,7 @@ CARL_D CARL_FI void testTriangleWheels(
     {
         float hitDist;
         if (!wheelTriangleDist(
-            suspRayStart(pose, w), rayDir, v0, edge1, edge2,
+            suspRayStart(pose, w, hb), rayDir, v0, edge1, edge2,
             pVec, invDet, hitDist)) continue;
 
         if (hitDist <= 0.f || hitDist >= best[w].dist) continue;
@@ -167,9 +168,11 @@ CARL_D CARL_FI void testTriangleWheels(
 
 CARL_D CARL_FI void testOBBWheels(
     const CarPose& pose,
+    const CarHitboxParams& hb,
     const Vec3& rayDir,
     const Vec3& center,
     const Quat& rot,
+    const Vec3& otherHalfEx,
     RayHit best[NUM_WHEELS])
 {
     #pragma unroll
@@ -179,8 +182,8 @@ CARL_D CARL_FI void testOBBWheels(
         Vec3 normal;
 
         const bool hit = rayOBBImpact(
-            suspRayStart(pose, w), rayDir, center, rot,
-            CAR_HALF_EX, suspRayLength(w), dist, normal);
+            suspRayStart(pose, w, hb), rayDir, center, rot,
+            otherHalfEx, suspRayLength(w, hb), dist, normal);
         if (!hit || dist >= best[w].dist) continue;
 
         best[w] = { dist, normal, WHEEL_SOURCE_CAR };
@@ -188,7 +191,8 @@ CARL_D CARL_FI void testOBBWheels(
 }
 
 CARL_D CARL_FI void testSphereWheels(
-    const CarPose& pose, 
+    const CarPose& pose,
+    const CarHitboxParams& hb,
     const Vec3& rayDir,
     const Vec3& center, 
     float radius,
@@ -200,10 +204,10 @@ CARL_D CARL_FI void testSphereWheels(
     for (int w = 0; w < NUM_WHEELS; w++)
     {
         float dist;
-        const Vec3 rayStart = suspRayStart(pose, w);
+        const Vec3 rayStart = suspRayStart(pose, w, hb);
 
         const bool hit = raySphereImpact(
-            rayStart, rayDir, center, radius, suspRayLength(w), dist);
+            rayStart, rayDir, center, radius, suspRayLength(w, hb), dist);
         if (!hit || dist >= best[w].dist) continue;
 
         const Vec3 hitDir = rayStart + rayDir * dist - center;
@@ -215,12 +219,13 @@ CARL_D CARL_FI void testSphereWheels(
 
 CARL_D CARL_FI void initWheelHits(
     RayHit best[NUM_WHEELS],
+    const CarHitboxParams& hb,
     const Vec3& carUp)
 {
     #pragma unroll
     for (int w = 0; w < NUM_WHEELS; w++)
     {
-        best[w] = { suspRayLength(w) + 1.f, carUp, WHEEL_SOURCE_NONE };
+        best[w] = { suspRayLength(w, hb) + 1.f, carUp, WHEEL_SOURCE_NONE };
     }
 }
 
@@ -228,6 +233,7 @@ CARL_D CARL_FI void storeWheelHits(
     CarSuspension& susp,
     GameState* __restrict__ state,
     int carIdx,
+    const CarHitboxParams& hb,
     const RayHit best[NUM_WHEELS])
 {
     const int wheelBase = carIdx * NUM_WHEELS;
@@ -239,7 +245,7 @@ CARL_D CARL_FI void storeWheelHits(
         susp.rayNormal[wheelBase + w] = best[w].normal;
         state->cars.wheelSource[wheelBase + w] = best[w].source;
         state->cars.wheelContact[wheelBase + w] = best[w].source != WHEEL_SOURCE_NONE
-            && best[w].dist <= suspRayLength(w);
+            && best[w].dist <= suspRayLength(w, hb);
     }
 }
 
@@ -250,6 +256,7 @@ CARL_D CARL_FI void testArenaWheels(
     Workspace* __restrict__ space,
     ArenaMesh* __restrict__ arena,
     const CarPose& pose,
+    const CarHitboxParams& hb,
     const Vec3& rayDir,
     int carIdx,
     RayHit best[NUM_WHEELS])
@@ -267,7 +274,7 @@ CARL_D CARL_FI void testArenaWheels(
         const Vec3 edge1 = Vec3::ldg(arena->verts[vertIdx.y]) - v0;
         const Vec3 edge2 = Vec3::ldg(arena->verts[vertIdx.z]) - v0;
 
-        testTriangleWheels(pose, rayDir, v0, edge1, edge2, best);
+        testTriangleWheels(pose, hb, rayDir, v0, edge1, edge2, best);
     }
 }
 
@@ -300,6 +307,7 @@ CARL_D CARL_FI void testArenaWheelPair(
     int offset)
 {
     const CarPose pose = loadCarPose(state, carIdx);
+    const CarHitboxParams hb = state->carHitbox(carIdx);
     const Vec3 rayDir = pose.rot.toWorld(WORLD_Z).neg();
     const int triStart = __ldg(&arena->carPrefix[__ldg(&space->bp.cellIdx[carIdx])]);
 
@@ -317,10 +325,10 @@ CARL_D CARL_FI void testArenaWheelPair(
     {
         float hitDist;
         if (!wheelTriangleDist(
-            suspRayStart(pose, w), rayDir, v0, edge1, edge2,
+            suspRayStart(pose, w, hb), rayDir, v0, edge1, edge2,
             pVec, invDet, hitDist)) continue;
 
-        if (!(hitDist > 0.f && hitDist < suspRayLength(w) + 1.f)) continue;
+        if (!(hitDist > 0.f && hitDist < suspRayLength(w, hb) + 1.f)) continue;
 
         const unsigned long long key =
             ((unsigned long long)__float_as_uint(hitDist) << 32) | (unsigned)offset;
@@ -354,6 +362,7 @@ CARL_D CARL_FI void resolveArenaWheelHits(
 CARL_D CARL_FI void testCarWheels(
     GameState* __restrict__ state,
     const CarPose& pose,
+    const CarHitboxParams& hb,
     const Vec3& rayDir,
     int carIdx,
     int simIdx,
@@ -369,20 +378,22 @@ CARL_D CARL_FI void testCarWheels(
 
         const Vec3 otherCen = Vec3::ldg(state->cars.cen[otherIdx]);
         const Quat otherRot = Quat::ldg(state->cars.rot[otherIdx]);
+        const Vec3 otherHalfEx = state->carHitbox(otherIdx).halfEx;
 
-        testOBBWheels(pose, rayDir, otherCen, otherRot, best);
+        testOBBWheels(pose, hb, rayDir, otherCen, otherRot, otherHalfEx, best);
     }
 }
 
 CARL_D CARL_FI void testBallWheels(
     GameState* __restrict__ state,
     const CarPose& pose,
+    const CarHitboxParams& hb,
     const Vec3& rayDir,
     int simIdx,
     RayHit best[NUM_WHEELS])
 {
     const Vec3 ballPos = Vec3::ldg(state->ball.pos[simIdx]);
-    testSphereWheels(pose, rayDir, ballPos, state->ballRadius(), best);
+    testSphereWheels(pose, hb, rayDir, ballPos, state->ballRadius(), best);
 }
 
 // --- Entry point ---
@@ -394,18 +405,19 @@ CARL_D CARL_FI void raycastCarSuspension(
     int carIdx)
 {
     const CarPose pose = loadCarPose(state, carIdx);
+    const CarHitboxParams hb = state->carHitbox(carIdx);
     const Vec3 carUp = pose.rot.toWorld(WORLD_Z);
     const Vec3 rayDir = carUp.neg();
     const int simIdx = carIdx / state->nCars;
 
     RayHit best[NUM_WHEELS];
-    initWheelHits(best, carUp);
+    initWheelHits(best, hb, carUp);
 
-    testArenaWheels(state, space, arena, pose, rayDir, carIdx, best);
-    testCarWheels(state, pose, rayDir, carIdx, simIdx, best);
-    testBallWheels(state, pose, rayDir, simIdx, best);
+    testArenaWheels(state, space, arena, pose, hb, rayDir, carIdx, best);
+    testCarWheels(state, pose, hb, rayDir, carIdx, simIdx, best);
+    testBallWheels(state, pose, hb, rayDir, simIdx, best);
 
-    storeWheelHits(space->susp, state, carIdx, best);
+    storeWheelHits(space->susp, state, carIdx, hb, best);
 }
 
 CARL_D CARL_FI void finishCarSuspensionRaycast(
@@ -415,16 +427,17 @@ CARL_D CARL_FI void finishCarSuspensionRaycast(
     int carIdx)
 {
     const CarPose pose = loadCarPose(state, carIdx);
+    const CarHitboxParams hb = state->carHitbox(carIdx);
     const Vec3 carUp = pose.rot.toWorld(WORLD_Z);
     const Vec3 rayDir = carUp.neg();
     const int simIdx = carIdx / state->nCars;
 
     RayHit best[NUM_WHEELS];
-    initWheelHits(best, carUp);
+    initWheelHits(best, hb, carUp);
 
     resolveArenaWheelHits(space, arena, rayDir, carIdx, best);
-    testCarWheels(state, pose, rayDir, carIdx, simIdx, best);
-    testBallWheels(state, pose, rayDir, simIdx, best);
+    testCarWheels(state, pose, hb, rayDir, carIdx, simIdx, best);
+    testBallWheels(state, pose, hb, rayDir, simIdx, best);
 
-    storeWheelHits(space->susp, state, carIdx, best);
+    storeWheelHits(space->susp, state, carIdx, hb, best);
 }

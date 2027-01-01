@@ -39,9 +39,9 @@ CARL_D CARL_FI TriSAT loadSATContext(
     return tri;
 }
 
-CARL_D CARL_FI AxisProj projectCarRadius(const Vec3& ax)
+CARL_D CARL_FI AxisProj projectCarRadius(const Vec3& ax, const Vec3& halfEx)
 {
-    float r = ax.abs().dot(CAR_HALF_EX);
+    float r = ax.abs().dot(halfEx);
 
     return { -r, r };
 }
@@ -61,6 +61,7 @@ CARL_D CARL_FI AxisProj projectTriRadius(const Vec3& ax, const TriSAT& tri)
 CARL_D CARL_FI void testCarTriAxis(
     Vec3 ax,
     const TriSAT& tri,
+    const Vec3& halfEx,
     const int idx,
     const bool norm,
     SATResult& res)
@@ -74,7 +75,7 @@ CARL_D CARL_FI void testCarTriAxis(
 
     ax = ax * copysignf(1.f, ax.dot(tri.delta));
     
-    auto [cMin, cMax] = projectCarRadius(ax);
+    auto [cMin, cMax] = projectCarRadius(ax, halfEx);
     auto [tMin, tMax] = projectTriRadius(ax, tri);
 
     if (cMax < tMin || tMax < cMin)
@@ -93,29 +94,29 @@ CARL_D CARL_FI void testCarTriAxis(
     }
 }
 
-CARL_D CARL_FI SATResult carTriSAT(const TriSAT& tri)
+CARL_D CARL_FI SATResult carTriSAT(const TriSAT& tri, const Vec3& halfEx)
 {
     SATResult res;
 
-    testCarTriAxis(tri.e0.cross(tri.e1), tri, 0, true, res);
+    testCarTriAxis(tri.e0.cross(tri.e1), tri, halfEx, 0, true, res);
 
     if (!res.overlap) return res;  // Early out on likely tri-normal axis
 
-    testCarTriAxis(WORLD_X, tri, 1, false, res);
-    testCarTriAxis(WORLD_Y, tri, 2, false, res);
-    testCarTriAxis(WORLD_Z, tri, 3, false, res);
+    testCarTriAxis(WORLD_X, tri, halfEx, 1, false, res);
+    testCarTriAxis(WORLD_Y, tri, halfEx, 2, false, res);
+    testCarTriAxis(WORLD_Z, tri, halfEx, 3, false, res);
 
-    testCarTriAxis(tri.e0.cross(WORLD_X), tri, 4, true, res);
-    testCarTriAxis(tri.e1.cross(WORLD_X), tri, 5, true, res);
-    testCarTriAxis(tri.e2.cross(WORLD_X), tri, 6, true, res);
+    testCarTriAxis(tri.e0.cross(WORLD_X), tri, halfEx, 4, true, res);
+    testCarTriAxis(tri.e1.cross(WORLD_X), tri, halfEx, 5, true, res);
+    testCarTriAxis(tri.e2.cross(WORLD_X), tri, halfEx, 6, true, res);
 
-    testCarTriAxis(tri.e0.cross(WORLD_Y), tri, 7, true, res);
-    testCarTriAxis(tri.e1.cross(WORLD_Y), tri, 8, true, res);
-    testCarTriAxis(tri.e2.cross(WORLD_Y), tri, 9, true, res);
+    testCarTriAxis(tri.e0.cross(WORLD_Y), tri, halfEx, 7, true, res);
+    testCarTriAxis(tri.e1.cross(WORLD_Y), tri, halfEx, 8, true, res);
+    testCarTriAxis(tri.e2.cross(WORLD_Y), tri, halfEx, 9, true, res);
 
-    testCarTriAxis(tri.e0.cross(WORLD_Z), tri, 10, true, res);
-    testCarTriAxis(tri.e1.cross(WORLD_Z), tri, 11, true, res);
-    testCarTriAxis(tri.e2.cross(WORLD_Z), tri, 12, true, res);
+    testCarTriAxis(tri.e0.cross(WORLD_Z), tri, halfEx, 10, true, res);
+    testCarTriAxis(tri.e1.cross(WORLD_Z), tri, halfEx, 11, true, res);
+    testCarTriAxis(tri.e2.cross(WORLD_Z), tri, halfEx, 12, true, res);
 
     return res;
 }
@@ -149,7 +150,7 @@ CARL_D CARL_FI void writeCarTriPairResult(
         if (horizontalPlane || sideWall) return;
     }
 
-    const SATResult sat = carTriSAT(tri);
+    const SATResult sat = carTriSAT(tri, state->carHitbox(carIdx).halfEx);
 
     if (!sat.overlap) return;
 

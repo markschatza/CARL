@@ -10,6 +10,8 @@ struct SolverBody
     Vec3 ang;
     Vec3 cen;
     Quat rot;
+    Vec3 offsets;
+    Vec3 invInertia;
 
     Vec3 extVel;
     Vec3 extAng;
@@ -24,12 +26,15 @@ CARL_D CARL_FI SolverBody loadSolverBody(
     int carIdx)
 {
     SolverBody body{};
+    const CarHitboxParams hb = state->carHitbox(carIdx);
 
     body.pos = state->cars.pos[carIdx];
     body.vel = state->cars.vel[carIdx];
     body.ang = state->cars.ang[carIdx];
     body.cen = state->cars.cen[carIdx];
     body.rot = state->cars.rot[carIdx];
+    body.offsets = hb.offsets;
+    body.invInertia = hb.invInertia;
     body.extVel = WORLD_GRAVITY * PHYS_DT;
 
     return body;
@@ -52,7 +57,7 @@ CARL_D CARL_FI Vec3 applyInvInertiaWorld(
     const Vec3& value)
 {
     const Vec3 local = body.rot.toLocal(value);
-    return body.rot.toWorld(local * CAR_INV_INERTIA);
+    return body.rot.toWorld(local * body.invInertia);
 }
 
 CARL_D CARL_FI Vec3 pointVelocity(

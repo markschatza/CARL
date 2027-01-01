@@ -228,7 +228,8 @@ CARL_D CARL_FI int buildLocalManifold(
     Workspace* __restrict__ space,
     ArenaMesh* __restrict__ arena,
     int carIdx,
-    const CarPose& pose)
+    const CarPose& pose,
+    const Vec3& halfEx)
 {
     int pointCount = 0;
 
@@ -237,11 +238,10 @@ CARL_D CARL_FI int buildLocalManifold(
     {
         const Vec3 normal = arena->planeNormals[plane];
         const Vec3 direction = pose.rot.toLocal(normal.neg());
-        const Vec3 half = CAR_HALF_EX;
         const Vec3 carPos = {
-            direction.x >= 0 ? half.x : -half.x,
-            direction.y >= 0 ? half.y : -half.y,
-            direction.z >= 0 ? half.z : -half.z
+            direction.x >= 0 ? halfEx.x : -halfEx.x,
+            direction.y >= 0 ? halfEx.y : -halfEx.y,
+            direction.z >= 0 ? halfEx.z : -halfEx.z
         };
         const Vec3 worldCar = pose.cen + pose.rot.toWorld(carPos);
         const float dist = normal.dot(worldCar) - arena->planeOffsets[plane];

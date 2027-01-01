@@ -8,7 +8,7 @@ CARL_D CARL_FI AxisProj projectBox(
     const Vec3& axis)
 {
     const Vec3 localAxis = box.rot.toLocal(axis);
-    const float radius = localAxis.abs().dot(CAR_HALF_EX);
+    const float radius = localAxis.abs().dot(box.halfEx);
     const float center = box.cen.dot(axis);
 
     return { center - radius, center + radius };
@@ -63,7 +63,8 @@ CARL_D CARL_FI SATResult carCarSAT(
     }
 
     const Vec3 delta = boxB.cen * .02f - boxA.cen * .02f;
-    const Vec3 half = CAR_HALF_EX * .02f;
+    const Vec3 halfA = boxA.halfEx * .02f;
+    const Vec3 halfB = boxB.halfEx * .02f;
 
     float alignment[3][3];
     for (int i = 0; i < 3; i++)
@@ -76,8 +77,8 @@ CARL_D CARL_FI SATResult carCarSAT(
     for (int i = 0; i < 3; i++)
     {
         const float distance = delta.dot(axesA[i]);
-        const float radius = half[i] + half.x * alignment[i][0] + half.y * alignment[i][1] +
-                             half.z * alignment[i][2];
+        const float radius = halfA[i] + halfB.x * alignment[i][0] + halfB.y * alignment[i][1] +
+                             halfB.z * alignment[i][2];
         const float depth = (radius - fabsf(distance)) * 50.f;
         if (depth < 0.f)
         {
@@ -96,8 +97,8 @@ CARL_D CARL_FI SATResult carCarSAT(
     for (int i = 0; i < 3; i++)
     {
         const float distance = delta.dot(axesB[i]);
-        const float radius = half.x * alignment[0][i] + half.y * alignment[1][i] +
-                             half.z * alignment[2][i] + half[i];
+        const float radius = halfA.x * alignment[0][i] + halfA.y * alignment[1][i] +
+                             halfA.z * alignment[2][i] + halfB[i];
         const float depth = (radius - fabsf(distance)) * 50.f;
         if (depth < 0.f)
         {

@@ -48,7 +48,9 @@ public:
         const int nBlue,
         const int nOrange,
         const int seed,
-        const GameMode gameMode = GAME_MODE_SOCCAR);
+        const GameMode gameMode = GAME_MODE_SOCCAR,
+        const HitboxType blueHitbox = HITBOX_OCTANE,
+        const HitboxType orangeHitbox = HITBOX_OCTANE);
     ~RLEnvironment();
 
     void step(const DiscreteControls* actions, EventBuffer events = {});

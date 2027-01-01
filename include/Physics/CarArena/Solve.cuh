@@ -266,7 +266,7 @@ CARL_D CARL_FI void solveCarManifold(
 
 CARL_D CARL_FI void integrateAndClampCar(SolverBody& body)
 {
-    integrateCarState(body.pos, body.cen, body.rot, body.vel, body.ang);
+    integrateCarState(body.pos, body.cen, body.rot, body.vel, body.ang, body.offsets);
     clampSolverVelocity(body);
 }
 
@@ -281,7 +281,8 @@ CARL_D CARL_FI void integrateSplitCorrection(SolverBody& body)
         body.cen,
         body.rot,
         body.pushVel,
-        splitAng);
+        splitAng,
+        body.offsets);
 }
 
 CARL_D CARL_FI void solveCarArena(
@@ -299,7 +300,8 @@ CARL_D CARL_FI void solveCarArena(
     applyCarSuspension(body, state, space, carIdx);
 
     ManifoldPoint points[MAX_CAR_MANIFOLD_POINTS]{};
-    const int count = buildLocalManifold(points, space, arena, carIdx, pose);
+    const int count = buildLocalManifold(
+        points, space, arena, carIdx, pose, state->carHitbox(carIdx).halfEx);
 
     if (count > 0)
     {

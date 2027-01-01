@@ -347,7 +347,7 @@ __global__ void setCarKernel(
         input.angularVelocity[vecOffset + 2]
     };
 
-    state->cars.cen[carIdx] = carPos + carRot.toWorld(CAR_OFFSETS);
+    state->cars.cen[carIdx] = carPos + carRot.toWorld(state->carHitbox(carIdx).offsets);
     state->cars.imp[carIdx] = Vec3::zero();
     state->cars.isDemoed[carIdx] = isDemoed != 0;
     state->cars.demoRespawnTimer[carIdx] = isDemoed 
@@ -497,10 +497,12 @@ __global__ void primeBallContactsKernel(
     if (target < 0 || target >= state->nSim) return;
     const int localCar = source % state->nCars;
     const int car = static_cast<int>(target) * state->nCars + localCar;
+    const CarHitboxParams hb = state->carHitbox(car);
     const bool touching = !state->cars.isDemoed[car] && sphereOBBContact(
         Vec3::ldg(state->ball.pos[target]), Vec3::ldg(state->cars.cen[car]),
         Quat::ldg(state->cars.rot[car]),
-        state->ballRadius(), state->carBallContactBreak()).hit;
+        state->ballRadius(), state->carBallContactBreak(),
+        hb.coreHalfEx, hb.shapeMargin).hit;
     state->cars.ballContactTick[car] = touching ? state->laneTick(static_cast<int>(target)) : -1;
     if (localCar == 0) events.invalidate(static_cast<int>(target));
 }
@@ -1109,9 +1111,10 @@ __global__ void refreshRestoredCarContactsKernel(
 
     if (state->cars.isDemoed[car])
     {
+        const CarHitboxParams hb = state->carHitbox(car);
         RayHit empty[NUM_WHEELS];
-        initWheelHits(empty, WORLD_Z);
-        storeWheelHits(space->susp, state, car, empty);
+        initWheelHits(empty, hb, WORLD_Z);
+        storeWheelHits(space->susp, state, car, hb, empty);
         state->cars.internal[car].isOnGround = false;
         return;
     }

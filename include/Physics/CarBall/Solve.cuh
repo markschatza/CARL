@@ -16,6 +16,7 @@ struct BallCarBody
     Vec3 vel;
     Vec3 ang;
     Quat rot;
+    Vec3 invInertia;
 };
 
 struct BallCarRow
@@ -38,14 +39,16 @@ struct BallCarConstraint
 
 CARL_D CARL_FI BallCarBody loadBallCarBody(
     GameState* state,
-    int carIdx)
+    int carIdx,
+    const CarHitboxParams& hb)
 {
     return {
         state->cars.pos[carIdx],
         state->cars.cen[carIdx],
         state->cars.vel[carIdx],
         state->cars.ang[carIdx],
-        state->cars.rot[carIdx]
+        state->cars.rot[carIdx],
+        hb.invInertia
     };
 }
 
@@ -63,7 +66,7 @@ CARL_D CARL_FI BallCarRow makeBallCarRow(
     const Vec3 carTorque = carOffset.cross(axis);
 
     row.carAngular = car.rot.toWorld(
-        car.rot.toLocal(carTorque) * CAR_INV_INERTIA);
+        car.rot.toLocal(carTorque) * car.invInertia);
 
     const float denom = BALL_INV_MASS + CAR_INV_MASS
         + ballInvInertia * row.ballTorque.lenSq()
@@ -188,7 +191,8 @@ CARL_D CARL_FI void applyBallCarSplitCorrection(
     int ballIdx,
     int carIdx,
     const BallCarContact& contact,
-    const BallCarRow& normal)
+    const BallCarRow& normal,
+    const Vec3& carOffsets)
 {
     const float penetration = contact.depth - CAR_SOLVER_LINEAR_SLOP;
     if (penetration <= 0.f) return;
@@ -209,7 +213,7 @@ CARL_D CARL_FI void applyBallCarSplitCorrection(
         carTurnVelocity * CAR_SPLIT_IMPULSE_TURN_ERP);
         
     state->cars.rot[carIdx] = carRot;
-    state->cars.cen[carIdx] = carPos + carRot.toWorld(CAR_OFFSETS);
+    state->cars.cen[carIdx] = carPos + carRot.toWorld(carOffsets);
 }
 
 CARL_D CARL_FI BallTouchSurface ballCarSurface(const Vec3& localNormal)
@@ -244,14 +248,16 @@ CARL_D CARL_NI void solveBallCarPair(
     Vec3 ballVel = state->ball.vel[ballIdx];
     const float ballSpeedBefore = ballVel.len();
     Vec3 ballAng = state->ball.ang[ballIdx];
-    BallCarBody car = loadBallCarBody(state, carIdx);
+    const CarHitboxParams hb = state->carHitbox(carIdx);
+    BallCarBody car = loadBallCarBody(state, carIdx, hb);
 
     const float ballRadius = state->ballRadius();
     const float ballInvInertia = state->ballInvInertia();
     const float contactBreak = state->carBallContactBreak();
     const Vec3 preSolveCarVel = car.vel;
     const BallCarContact contact = sphereOBBContact(
-        ballPos, car.cen, car.rot, ballRadius, contactBreak);
+        ballPos, car.cen, car.rot, ballRadius, contactBreak,
+        hb.coreHalfEx, hb.shapeMargin);
     if (!contact.hit) return;
 
     BallCarConstraint constraint = makeBallCarConstraint(
@@ -269,7 +275,7 @@ CARL_D CARL_NI void solveBallCarPair(
 
     applyBallCarSplitCorrection(
         state, ballIdx, carIdx,
-        contact, constraint.normal);
+        contact, constraint.normal, hb.offsets);
 
     applyBallCarExtraImpulse(
         state, ballIdx, carIdx, ballPos, car.pos,
@@ -295,8 +301,7 @@ CARL_D CARL_FI void solveBallCarForSim(
     const int ballIdx = simIdx;
     const int nCars = state->nCars;
     const int carBase = simIdx * nCars;
-    const float maxDist = state->ballRadius() + CAR_BALL_SOLVER_HALF_EX.len();
-    const float maxDistSq = maxDist * maxDist;
+    const float ballRadius = state->ballRadius();
 
     if (nCars <= 8)
     {
@@ -321,9 +326,10 @@ CARL_D CARL_FI void solveBallCarForSim(
             const int carIdx = carBase + order[k];
             if (__ldg(&state->cars.isDemoed[carIdx])) continue;
 
+            const float maxDist = ballRadius + state->carHitbox(carIdx).solverHalfExLen;
             const Vec3 ballPos = state->ball.pos[ballIdx];
             const Vec3 carCen = state->cars.cen[carIdx];
-            if ((ballPos - carCen).lenSq() > maxDistSq) continue;
+            if ((ballPos - carCen).lenSq() > maxDist * maxDist) continue;
 
             solveBallCarPair(state, ballIdx, carIdx, preSolveBallVel, touches, events);
         }
@@ -335,9 +341,10 @@ CARL_D CARL_FI void solveBallCarForSim(
             const int carIdx = carBase + carOffset;
             if (__ldg(&state->cars.isDemoed[carIdx])) continue;
 
+            const float maxDist = ballRadius + state->carHitbox(carIdx).solverHalfExLen;
             const Vec3 ballPos = state->ball.pos[ballIdx];
             const Vec3 carCen = state->cars.cen[carIdx];
-            if ((ballPos - carCen).lenSq() > maxDistSq) continue;
+            if ((ballPos - carCen).lenSq() > maxDist * maxDist) continue;
 
             solveBallCarPair(state, ballIdx, carIdx, preSolveBallVel, touches, events);
         }

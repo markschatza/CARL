@@ -62,9 +62,9 @@ CARL_D CARL_FI void buildIncidentQuad(
     const IncidentFace face = selectIncidentFace(box, refNormal);
     const int axisU = (face.axis + 1) % 3;
     const int axisV = (face.axis + 2) % 3;
-    const Vec3 extentU = box.axis(axisU) * CAR_HALF_EX[axisU];
-    const Vec3 extentV = box.axis(axisV) * CAR_HALF_EX[axisV];
-    const Vec3 center = box.cen + face.normal * CAR_HALF_EX[face.axis];
+    const Vec3 extentU = box.axis(axisU) * box.halfEx[axisU];
+    const Vec3 extentV = box.axis(axisV) * box.halfEx[axisV];
+    const Vec3 center = box.cen + face.normal * box.halfEx[face.axis];
 
     quad[0] = center - extentU - extentV;
     quad[1] = center + extentU - extentV;
@@ -100,7 +100,7 @@ CARL_D CARL_FI int clipIncidentQuad(
         if (axis == face.axis) continue;
 
         const Vec3 sideAxis = face.ref->axis(axis);
-        const float extent = CAR_HALF_EX[axis];
+        const float extent = face.ref->halfEx[axis];
         const float maxDist = face.ref->cen.dot(sideAxis) + extent;
         const float minDist = face.ref->cen.dot(sideAxis.neg()) + extent;
 
@@ -153,7 +153,7 @@ CARL_D CARL_FI int faceContacts(
     Vec3* output = polyB;
 
     const int polyCount = clipIncidentQuad(face, input, output);
-    const Vec3 refCenter = face.ref->cen + refNormal * CAR_HALF_EX[face.axis];
+    const Vec3 refCenter = face.ref->cen + refNormal * face.ref->halfEx[face.axis];
 
     int count = 0;
     

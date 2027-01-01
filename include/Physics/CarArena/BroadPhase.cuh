@@ -15,8 +15,9 @@ CARL_D CARL_FI void carArenaBroadPhase(
 {
     const CarPose pose = loadCarPose(state, carIdx);
     const CarPose pred = predictCarPose(state, carIdx, pose.rot);
+    const Vec3 halfEx = state->carHitbox(carIdx).halfEx;
 
-    const Vec3 sweptMin = carAABBMin(pose).min(carAABBMin(pred));
+    const Vec3 sweptMin = carAABBMin(pose, halfEx).min(carAABBMin(pred, halfEx));
     const Int3 cellMin = arena->aabbToCell3D(sweptMin);
     const int cellIdx = arena->cell3DToFlatIdx(cellMin);
     const int pairBase = carIdx * MAX_CAR_TRI_PAIRS;

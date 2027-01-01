@@ -48,8 +48,8 @@ CARL_D CARL_FI void applyPairResult(
     bodyB.pos = bodyB.pos + bodyB.pushVel * PHYS_DT;
     bodyA.rot = integrateQuat(bodyA.rot, bodyA.turnVel * CAR_SPLIT_IMPULSE_TURN_ERP);
     bodyB.rot = integrateQuat(bodyB.rot, bodyB.turnVel * CAR_SPLIT_IMPULSE_TURN_ERP);
-    bodyA.cen = bodyA.pos + bodyA.rot.toWorld(CAR_OFFSETS);
-    bodyB.cen = bodyB.pos + bodyB.rot.toWorld(CAR_OFFSETS);
+    bodyA.cen = bodyA.pos + bodyA.rot.toWorld(bodyA.offsets);
+    bodyB.cen = bodyB.pos + bodyB.rot.toWorld(bodyB.offsets);
 
     clampSolverVelocity(bodyA);
     clampSolverVelocity(bodyB);
@@ -111,8 +111,11 @@ CARL_D CARL_NI void solveCarCarPair(
     pair.boxA.cen = state->cars.cen[carA];
     pair.boxB.cen = state->cars.cen[carB];
 
+    const CarHitboxParams hbA = state->carHitbox(carA);
+    const CarHitboxParams hbB = state->carHitbox(carB);
+
     const Vec3 centerDelta = pair.boxB.cen - pair.boxA.cen;
-    const float maxDist = 2.f * CAR_HALF_EX.len();
+    const float maxDist = hbA.halfExLen + hbB.halfExLen;
     if (centerDelta.lenSq() > maxDist * maxDist)
     {
         clearCarCarManifold(manifold, pairIdx);
@@ -121,6 +124,8 @@ CARL_D CARL_NI void solveCarCarPair(
 
     pair.boxA.rot = state->cars.rot[carA];
     pair.boxB.rot = state->cars.rot[carB];
+    pair.boxA.halfEx = hbA.halfEx;
+    pair.boxB.halfEx = hbB.halfEx;
 
     const SATResult sat = carCarSAT(pair.boxA, pair.boxB);
     if (!sat.overlap)

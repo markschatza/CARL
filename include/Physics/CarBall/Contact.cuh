@@ -15,23 +15,22 @@ CARL_D CARL_FI BallCarContact sphereOBBContact(
     const Vec3& carCen,
     const Quat& carRot,
     float ballRadius = BALL_RADIUS,
-    float contactBreak = CAR_BALL_CONTACT_BREAK)
+    float contactBreak = CAR_BALL_CONTACT_BREAK,
+    const Vec3& coreHalfEx = CAR_BALL_CORE_HALF_EX,
+    float shapeMargin = CAR_BALL_SHAPE_MARGIN)
 {
     BallCarContact contact{};
     const Vec3 localBall = carRot.toLocal(ballPos - carCen);
 
     const Vec3 clamped = {
-        clampf(localBall.x, -CAR_BALL_CORE_HALF_EX.x,
-            CAR_BALL_CORE_HALF_EX.x),
-        clampf(localBall.y, -CAR_BALL_CORE_HALF_EX.y,
-            CAR_BALL_CORE_HALF_EX.y),
-        clampf(localBall.z, -CAR_BALL_CORE_HALF_EX.z,
-            CAR_BALL_CORE_HALF_EX.z)
+        clampf(localBall.x, -coreHalfEx.x, coreHalfEx.x),
+        clampf(localBall.y, -coreHalfEx.y, coreHalfEx.y),
+        clampf(localBall.z, -coreHalfEx.z, coreHalfEx.z)
     };
 
     const Vec3 delta = localBall - clamped;
     const float distSq = delta.lenSq();
-    const float intersectDist = ballRadius + CAR_BALL_SHAPE_MARGIN;
+    const float intersectDist = ballRadius + shapeMargin;
     const float acceptDist = intersectDist + contactBreak;
 
     // Bullet clamps against the core box, then pushes out by its margin
@@ -43,7 +42,7 @@ CARL_D CARL_FI BallCarContact sphereOBBContact(
         const Vec3 localNormal = delta * (1.f / dist);
 
         contact.point = carCen + carRot.toWorld(
-            clamped + localNormal * CAR_BALL_SHAPE_MARGIN);
+            clamped + localNormal * shapeMargin);
         contact.normal = carRot.toWorld(localNormal);
         contact.depth = intersectDist - dist;
         contact.hit = true;
@@ -51,7 +50,7 @@ CARL_D CARL_FI BallCarContact sphereOBBContact(
         return contact;
     }
 
-    const Vec3 faceDist = CAR_BALL_CORE_HALF_EX - localBall.abs();
+    const Vec3 faceDist = coreHalfEx - localBall.abs();
     int axis = 0;
     float minDist = faceDist.x;
 
@@ -70,7 +69,7 @@ CARL_D CARL_FI BallCarContact sphereOBBContact(
     localNormal[axis] = localBall[axis] >= 0.f ? 1.f : -1.f;
 
     contact.point = carCen + carRot.toWorld(
-        clamped + localNormal * CAR_BALL_SHAPE_MARGIN);
+        clamped + localNormal * shapeMargin);
     contact.normal = carRot.toWorld(localNormal);
     contact.depth = intersectDist + minDist;
     contact.hit = true;

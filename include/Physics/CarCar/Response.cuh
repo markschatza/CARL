@@ -60,14 +60,15 @@ CARL_D CARL_FI bool frontHit(
     const CarPairCollision& pair,
     bool aIsBumper,
     const Vec3& delta,
-    const Quat& bumperRot)
+    const Quat& bumperRot,
+    float bumperOffsetX)
 {
     if (bumperRot.toLocal(delta).x > BUMP_MIN_FORWARD_DIST) return true;
 
     for (int i = 0; i < pair.count; i++)
     {
         const Vec3 point = aIsBumper ? pair.contacts[i].carPosA : pair.contacts[i].carPosB;
-        if (point.x + CAR_OFFSETS.x > BUMP_MIN_FORWARD_DIST) return true;
+        if (point.x + bumperOffsetX > BUMP_MIN_FORWARD_DIST) return true;
     }
 
     return false;
@@ -108,7 +109,7 @@ CARL_D CARL_FI DemoHit findDemo(
         const Vec3 hitDir = delta.norm();
         const float closingSpeed = bumperVel.dot(hitDir);
         if (closingSpeed <= victimVel.dot(velDir)) continue;
-        if (!frontHit(pair, aIsBumper, delta, bumperRot)) continue;
+        if (!frontHit(pair, aIsBumper, delta, bumperRot, state->carHitbox(bumper).offsets.x)) continue;
 
         return { bumper, victim };
     }
@@ -127,7 +128,8 @@ CARL_D CARL_FI void applyDemo(
     integrateCarState(
         pos, cen, rot,
         state->cars.vel[demo.victim],
-        state->cars.ang[demo.victim]);
+        state->cars.ang[demo.victim],
+        state->carHitbox(demo.victim).offsets);
 
     state->cars.pos[demo.victim] = pos;
     state->cars.cen[demo.victim] = cen;
@@ -176,7 +178,7 @@ CARL_D CARL_FI void tryApplyBump(
     const Vec3 hitDir = delta.norm();
     const float closingSpeed = bumperVel.dot(hitDir);
     if (closingSpeed <= victimVel.dot(velDir)) return;
-    if (!frontHit(pair, aIsBumper, delta, bumperRot)) return;
+    if (!frontHit(pair, aIsBumper, delta, bumperRot, state->carHitbox(bumper).offsets.x)) return;
 
     const bool grounded = state->cars.internal[victim].isOnGround != 0;
     const float forwardScale = grounded ? bumpGround(closingSpeed) : bumpAir(closingSpeed);

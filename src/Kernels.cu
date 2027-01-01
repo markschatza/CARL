@@ -58,6 +58,18 @@ __global__ void resetSelectedKernel(
     events.invalidate(simIdx);
 }
 
+__global__ void setCarHitboxesKernel(
+    GameState* __restrict__ state,
+    const uint8_t* __restrict__ hitboxes)
+{
+    const int carIdx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (carIdx >= state->nTotalCars) return;
+
+    const uint8_t hb = hitboxes[carIdx] == HITBOX_DOMINUS ? HITBOX_DOMINUS : HITBOX_OCTANE;
+    state->cars.hitbox[carIdx] = hb;
+    state->cars.cen[carIdx] = state->cars.getHitboxCenter(carIdx);
+}
+
 __global__ void beginStepKernel(
     GameState* __restrict__ state,
     Workspace* __restrict__ space)

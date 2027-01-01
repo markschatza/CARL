@@ -259,6 +259,86 @@ class TestHitboxParity(unittest.TestCase):
             self.assertLess(max(pos_err), 10.0, msg=f"{blue_hb} vs {orange_hb} pos_err={pos_err}")
             self.assertLess(ball_err, 0.01)
 
+    def test_runtime_per_car_hitbox_mask_matches_static_envs(self):
+        dev = torch.device("cuda:0")
+        # 4 sims covering all (blue, orange) hitbox combos in one env.
+        combos = [
+            (carl.HITBOX_OCTANE, carl.HITBOX_OCTANE),
+            (carl.HITBOX_DOMINUS, carl.HITBOX_DOMINUS),
+            (carl.HITBOX_DOMINUS, carl.HITBOX_OCTANE),
+            (carl.HITBOX_OCTANE, carl.HITBOX_DOMINUS),
+        ]
+        dyn = carl.Env(n_sim=4, n_blue=1, n_orange=1, seed=7, frameskip=1, game_mode="soccar")
+        # Default getter matches octane/octane.
+        torch.cuda.synchronize()
+        self.assertTrue(torch.equal(
+            torch.from_dlpack(dyn.get_car_hitboxes()).cpu(),
+            torch.zeros((4, 2), dtype=torch.uint8),
+        ))
+        # Input validation: wrong dtype / shape / device.
+        with self.assertRaises(TypeError):
+            dyn.set_car_hitboxes(torch.zeros((4, 2), dtype=torch.int32, device=dev))
+        with self.assertRaises(ValueError):
+            dyn.set_car_hitboxes(torch.zeros((3, 2), dtype=torch.uint8, device=dev))
+        with self.assertRaises((ValueError, AssertionError)):
+            dyn.set_car_hitboxes(torch.zeros((4, 2), dtype=torch.uint8))
+
+        # Step once before switching to exercise graph capture + runtime mutation.
+        zero_act = torch.zeros((4, 2, 7), dtype=torch.float32, device=dev)
+        dyn.step_continuous(zero_act)
+        dyn.step_continuous(zero_act)
+
+        mask = torch.tensor(combos, dtype=torch.uint8, device=dev)
+        dyn.set_car_hitboxes(mask)
+        dyn.reset()
+        torch.cuda.synchronize()
+        self.assertTrue(torch.equal(torch.from_dlpack(dyn.get_car_hitboxes()).cpu(), mask.cpu()))
+
+        # Set identical ball-hit pose across all 4 sims and compare each sim against a static env.
+        ball_pos = torch.tensor([[0.0, 0.0, 93.15]] * 4, dtype=torch.float32, device=dev)
+        ball_vel = torch.zeros((4, 3), dtype=torch.float32, device=dev)
+        ball_ang = torch.zeros((4, 3), dtype=torch.float32, device=dev)
+        car_pos = torch.tensor(
+            [[[-300.0, 0.0, 17.0], [300.0, 0.0, 17.0]]] * 4, dtype=torch.float32, device=dev
+        )
+        car_rot = torch.tensor(
+            [[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]]] * 4, dtype=torch.float32, device=dev
+        )
+        car_vel = torch.tensor(
+            [[[1200.0, 0.0, 0.0], [-1200.0, 0.0, 0.0]]] * 4, dtype=torch.float32, device=dev
+        )
+        car_ang = torch.zeros((4, 2, 3), dtype=torch.float32, device=dev)
+        demoed = torch.zeros((4, 2), dtype=torch.bool, device=dev)
+        boost = torch.full((4, 2), 100.0, dtype=torch.float32, device=dev)
+        dyn.apply_reset_state(ball_pos, ball_vel, ball_ang, car_pos, car_rot, car_vel, car_ang, demoed, boost)
+
+        act_step = torch.tensor(
+            [[[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]]] * 4,
+            dtype=torch.float32,
+            device=dev,
+        )
+        for _ in range(60):
+            dyn.step_continuous(act_step)
+        torch.cuda.synchronize()
+        dyn_state = torch.from_dlpack(dyn.get_state()).clone().cpu()
+
+        for i, (bh, oh) in enumerate(combos):
+            ref = carl.Env(
+                n_sim=4, n_blue=1, n_orange=1, seed=7, frameskip=1,
+                game_mode="soccar", blue_hitbox=bh, orange_hitbox=oh,
+            )
+            ref.apply_reset_state(ball_pos, ball_vel, ball_ang, car_pos, car_rot, car_vel, car_ang, demoed, boost)
+            for _ in range(60):
+                ref.step_continuous(act_step)
+            torch.cuda.synchronize()
+            ref_state = torch.from_dlpack(ref.get_state()).clone().cpu()
+            self.assertTrue(
+                torch.equal(dyn_state[i], ref_state[i]),
+                msg=f"sim {i} ({bh}, {oh}) diverged from static env: max_diff={(dyn_state[i] - ref_state[i]).abs().max().item()}",
+            )
+        # Verify asymmetric sims (2 vs 3) actually produced distinct trajectories.
+        self.assertGreater((dyn_state[2] - dyn_state[3]).abs().max().item(), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

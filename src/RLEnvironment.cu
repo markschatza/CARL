@@ -248,3 +248,9 @@ void RLEnvironment::resetSelected(const bool* mask, EventBuffer events)
     PROFILE("reset selected", threadPerSimKernelConfig.launch(
         resetSelectedKernel, d_state, d_space, mask, events));
 }
+
+void RLEnvironment::setCarHitboxes(const uint8_t* hitboxes)
+{
+    PROFILE("set car hitboxes", threadPerCarKernelConfig.launch(
+        setCarHitboxesKernel, d_state, hitboxes));
+}

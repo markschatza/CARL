@@ -53,6 +53,17 @@ DLManagedTensor* makeBoolTensor(
     return tensor;
 }
 
+DLManagedTensor* makeUInt8Tensor(
+    void* data,
+    int64_t* shape,
+    int ndim,
+    int deviceId)
+{
+    auto* tensor = makeFloatTensor(data, shape, ndim, deviceId);
+    tensor->dl_tensor.dtype = { kDLUInt, 8, 1 };
+    return tensor;
+}
+
 // --- Packing kernels ---
 
 namespace

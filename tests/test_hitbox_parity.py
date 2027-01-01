@@ -275,15 +275,25 @@ class TestHitboxParity(unittest.TestCase):
             torch.from_dlpack(dyn.get_car_hitboxes()).cpu(),
             torch.zeros((4, 2), dtype=torch.uint8),
         ))
-        # Input validation: wrong dtype / shape / device.
+        # Input validation: wrong dtype / shape / device / invalid hitbox ID.
         with self.assertRaises(TypeError):
             dyn.set_car_hitboxes(torch.zeros((4, 2), dtype=torch.int32, device=dev))
         with self.assertRaises(ValueError):
             dyn.set_car_hitboxes(torch.zeros((3, 2), dtype=torch.uint8, device=dev))
-        with self.assertRaises((ValueError, AssertionError)):
-            dyn.set_car_hitboxes(torch.zeros((4, 2), dtype=torch.uint8))
+        with self.assertRaises(ValueError):
+            dyn.set_car_hitboxes(torch.zeros((4, 2), dtype=torch.uint8).__dlpack__())
+        bad_vals = torch.tensor([[0, 2], [0, 0], [0, 0], [0, 0]], dtype=torch.uint8, device=dev)
+        with self.assertRaises(ValueError):
+            dyn.set_car_hitboxes(bad_vals)
+        # Rejected call must not mutate existing hitboxes.
+        torch.cuda.synchronize()
+        self.assertTrue(torch.equal(
+            torch.from_dlpack(dyn.get_car_hitboxes()).cpu(),
+            torch.zeros((4, 2), dtype=torch.uint8),
+        ))
 
-        # Step once before switching to exercise graph capture + runtime mutation.
+        # Capture the step graph under octane/octane first, then mutate hitboxes at runtime
+        # without resetting the graph and prove the already-captured graph reads the new hitboxes.
         zero_act = torch.zeros((4, 2, 7), dtype=torch.float32, device=dev)
         dyn.step_continuous(zero_act)
         dyn.step_continuous(zero_act)
@@ -338,6 +348,55 @@ class TestHitboxParity(unittest.TestCase):
             )
         # Verify asymmetric sims (2 vs 3) actually produced distinct trajectories.
         self.assertGreater((dyn_state[2] - dyn_state[3]).abs().max().item(), 1.0)
+
+        # Mid-episode mutation without reset: start octane, step 10 ticks, switch to dominus mid-flight.
+        mid_dyn = carl.Env(n_sim=1, n_blue=1, n_orange=1, seed=9, frameskip=1, game_mode="soccar")
+        mid_ref = carl.Env(n_sim=1, n_blue=1, n_orange=1, seed=9, frameskip=1, game_mode="soccar")
+        mid_dyn.apply_reset_state(
+            ball_pos[:1], ball_vel[:1], ball_ang[:1],
+            car_pos[:1], car_rot[:1], car_vel[:1], car_ang[:1], demoed[:1], boost[:1],
+        )
+        mid_ref.apply_reset_state(
+            ball_pos[:1], ball_vel[:1], ball_ang[:1],
+            car_pos[:1], car_rot[:1], car_vel[:1], car_ang[:1], demoed[:1], boost[:1],
+        )
+        for _ in range(10):
+            mid_dyn.step_continuous(act_step[:1])
+            mid_ref.step_continuous(act_step[:1])
+        # Switch car 0 to Dominus right before ball impact, without calling reset().
+        mid_dyn.set_car_hitboxes(torch.tensor([[1, 0]], dtype=torch.uint8, device=dev))
+        for _ in range(50):
+            mid_dyn.step_continuous(act_step[:1])
+            mid_ref.step_continuous(act_step[:1])
+        torch.cuda.synchronize()
+        mid_dyn_s = torch.from_dlpack(mid_dyn.get_state()).clone().cpu()
+        mid_ref_s = torch.from_dlpack(mid_ref.get_state()).clone().cpu()
+        self.assertGreater((mid_dyn_s - mid_ref_s).abs().max().item(), 5.0)
+
+    def test_runtime_per_car_hitbox_mask_hoops_2v2_and_asymmetric_teams(self):
+        dev = torch.device("cuda:0")
+        # 2v2 Hoops with per-car mixed hitboxes across both teams.
+        env_hoops = carl.Env(n_sim=2, n_blue=2, n_orange=2, seed=11, frameskip=1, game_mode="hoops")
+        mask_hoops = torch.tensor([[1, 0, 0, 1], [0, 1, 1, 0]], dtype=torch.uint8, device=dev)
+        env_hoops.set_car_hitboxes(mask_hoops)
+        env_hoops.reset()
+        act_hoops = torch.zeros((2, 4, 7), dtype=torch.float32, device=dev)
+        act_hoops[:, :, 2] = 1.0
+        for _ in range(20):
+            env_hoops.step_continuous(act_hoops)
+        torch.cuda.synchronize()
+        self.assertTrue(torch.equal(torch.from_dlpack(env_hoops.get_car_hitboxes()).cpu(), mask_hoops.cpu()))
+
+        # Asymmetric team size (1v2 Soccar).
+        env_1v2 = carl.Env(n_sim=2, n_blue=1, n_orange=2, seed=13, frameskip=1, game_mode="soccar")
+        mask_1v2 = torch.tensor([[1, 0, 0], [0, 1, 1]], dtype=torch.uint8, device=dev)
+        env_1v2.set_car_hitboxes(mask_1v2)
+        env_1v2.reset()
+        act_1v2 = torch.zeros((2, 3, 7), dtype=torch.float32, device=dev)
+        for _ in range(10):
+            env_1v2.step_continuous(act_1v2)
+        torch.cuda.synchronize()
+        self.assertTrue(torch.equal(torch.from_dlpack(env_1v2.get_car_hitboxes()).cpu(), mask_1v2.cpu()))
 
 
 if __name__ == "__main__":

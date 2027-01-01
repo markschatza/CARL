@@ -657,7 +657,23 @@ public:
     {
         const auto hb = tensorData(
             hitboxes, "hitboxes", {env.getNSim(), env.getNCars()}, kDLUInt, 8);
-        env.setCarHitboxes(static_cast<const uint8_t*>(data(hb.tensor)));
+        const auto* src = static_cast<const uint8_t*>(data(hb.tensor));
+        const int nTotal = env.getNSim() * env.getNCars();
+        std::vector<uint8_t> hostBuf(nTotal);
+        CUDA_CHECK(cudaMemcpyAsync(
+            hostBuf.data(), src, nTotal * sizeof(uint8_t),
+            cudaMemcpyDeviceToHost, env.getStream()));
+        CUDA_CHECK(cudaStreamSynchronize(env.getStream()));
+        for (int i = 0; i < nTotal; i++)
+        {
+            if (hostBuf[i] != HITBOX_OCTANE && hostBuf[i] != HITBOX_DOMINUS)
+            {
+                throw py::value_error(
+                    "hitboxes entries must be HITBOX_OCTANE (0) or HITBOX_DOMINUS (1)");
+            }
+        }
+        env.setCarHitboxes(src);
+        io.primeRestoredContacts(env.getDeviceState(), nullptr, env.getNSim(), nullptr);
         retainInputs({hb.capsule});
     }
 

@@ -185,6 +185,7 @@ class EnvWrapper
     bool transitionObsDoneOnly;
     std::deque<PendingReset> pendingResets;
     std::vector<cudaEvent_t> eventPool;
+    int64_t hitboxShape[2] = { 0, 0 };
     cudaGraphExec_t stepGraphExec = nullptr;
     cudaGraphExec_t continuousStepGraphExec = nullptr;
 
@@ -556,6 +557,8 @@ public:
         {
             throw py::value_error("frameskip must be at least 1");
         }
+        hitboxShape[0] = env.getNSim();
+        hitboxShape[1] = env.getNCars();
 
         if (auto parsed = parseBallPredTicks(ballPredictionTicks))
         {
@@ -648,6 +651,35 @@ public:
         io.packObs(env.getDeviceState());
         if (packState) io.packState(env.getDeviceState());
         retainInputs({selected.capsule});
+    }
+
+    void setCarHitboxes(py::object hitboxes)
+    {
+        const auto hb = tensorData(
+            hitboxes, "hitboxes", {env.getNSim(), env.getNCars()}, kDLUInt, 8);
+        const auto* src = static_cast<const uint8_t*>(data(hb.tensor));
+        const int nTotal = env.getNSim() * env.getNCars();
+        std::vector<uint8_t> hostBuf(nTotal);
+        CUDA_CHECK(cudaMemcpyAsync(
+            hostBuf.data(), src, nTotal * sizeof(uint8_t),
+            cudaMemcpyDeviceToHost, env.getStream()));
+        CUDA_CHECK(cudaStreamSynchronize(env.getStream()));
+        for (int i = 0; i < nTotal; i++)
+        {
+            if (hostBuf[i] != HITBOX_OCTANE && hostBuf[i] != HITBOX_DOMINUS)
+            {
+                throw py::value_error(
+                    "hitboxes entries must be HITBOX_OCTANE (0) or HITBOX_DOMINUS (1)");
+            }
+        }
+        env.setCarHitboxes(src);
+        io.primeRestoredContacts(env.getDeviceState(), nullptr, env.getNSim(), nullptr);
+        retainInputs({hb.capsule});
+    }
+
+    py::object getCarHitboxes()
+    {
+        return tensorToCapsule(makeUInt8Tensor(env.getCarHitboxPtr(), hitboxShape, 2));
     }
 
 
@@ -1506,6 +1538,8 @@ PYBIND11_MODULE(_carl, m)
         .def("step_continuous", &EnvWrapper::stepContinuous, py::arg("actions"))
         .def("reset", &EnvWrapper::reset)
         .def("reset_selected", &EnvWrapper::resetSelected, py::arg("mask"))
+        .def("set_car_hitboxes", &EnvWrapper::setCarHitboxes, py::arg("hitboxes"))
+        .def("get_car_hitboxes", &EnvWrapper::getCarHitboxes)
 
         .def("apply_reset_state", &EnvWrapper::applyResetState,
              py::arg("ball_position"),

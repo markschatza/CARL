@@ -37,6 +37,12 @@ DLManagedTensor* makeBoolTensor(
     int ndim,
     int deviceId = 0);
 
+DLManagedTensor* makeUInt8Tensor(
+    void* data,
+    int64_t* shape,
+    int ndim,
+    int deviceId = 0);
+
 // --- EnvIO ---
 
 // Owns device I/O buffers - DLPack accessors return non-owning views

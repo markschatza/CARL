@@ -13,6 +13,10 @@ __global__ void resetSelectedKernel(
     const bool* __restrict__ mask,
     EventBuffer events);
 
+__global__ void setCarHitboxesKernel(
+    GameState* __restrict__ state,
+    const uint8_t* __restrict__ hitboxes);
+
 __global__ void resetDonesKernel(
     GameState* __restrict__ state,
     Workspace* __restrict__ space,

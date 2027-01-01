@@ -59,6 +59,7 @@ public:
 
     void reset();
     void resetSelected(const bool* mask, EventBuffer events = {});
+    void setCarHitboxes(const uint8_t* hitboxes);
     void resetDones(
         int maxTicks,
         int overtimeTimeoutTicks,
@@ -68,6 +69,7 @@ public:
     GameState* getDeviceState() { return d_state; }
     Workspace* getDeviceWorkspace() { return d_space; }
     ArenaMesh* getDeviceArena() { return d_arena; }
+    uint8_t* getCarHitboxPtr() { return h_state.cars.hitbox; }
     cudaStream_t getStream() const { return stream; }
 
     bool hasTeamSize(int size) const { return h_state.nBlue == size && h_state.nOrange == size; }

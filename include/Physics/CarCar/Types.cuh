@@ -7,6 +7,7 @@ struct CarBox
 {
     Vec3 cen;
     Quat rot;
+    Vec3 halfEx;
 
     CARL_D CARL_FI Vec3 axis(int i) const
     {
@@ -17,9 +18,9 @@ struct CarBox
     {
         const Vec3 localDir = rot.toLocal(dir);
         const Vec3 local = {
-            copysignf(CAR_HALF_EX.x, localDir.x),
-            copysignf(CAR_HALF_EX.y, localDir.y),
-            copysignf(CAR_HALF_EX.z, localDir.z)
+            copysignf(halfEx.x, localDir.x),
+            copysignf(halfEx.y, localDir.y),
+            copysignf(halfEx.z, localDir.z)
         };
 
         return cen + rot.toWorld(local);

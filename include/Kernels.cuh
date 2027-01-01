@@ -65,6 +65,7 @@ __global__ void carArenaSATKernel(
     ArenaMesh* __restrict__ arena);
 
 __global__ void carArenaClipKernel(
+    GameState* __restrict__ state,
     ArenaMesh* __restrict__ arena,
     Workspace* __restrict__ space);
 

@@ -42,8 +42,10 @@ RLEnvironment::RLEnvironment(
     const int nBlue,
     const int nOrange,
     const int seed,
-    const GameMode gameMode)
-    : h_state(nSim, nBlue, nOrange, seed, gameMode)
+    const GameMode gameMode,
+    const HitboxType blueHitbox,
+    const HitboxType orangeHitbox)
+    : h_state(nSim, nBlue, nOrange, seed, gameMode, blueHitbox, orangeHitbox)
     , h_space(nSim, h_state.nCars, h_state.nTotalCars)
     , h_arena(gameMode)
     , carTriCandPrefix(
@@ -135,7 +137,7 @@ void RLEnvironment::stepNarrow()
         carArenaSATKernel, d_state, d_space, d_arena);
 
     carTriPairKernelConfig.launch(
-        carArenaClipKernel, d_arena, d_space);
+        carArenaClipKernel, d_state, d_arena, d_space);
 }
 
 void RLEnvironment::stepCarManifoldSolve(EventBuffer events)

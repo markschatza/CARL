@@ -65,24 +65,25 @@ CARL_D CARL_FI SuspensionWheelContribution computeSuspWheel(
     const GameState* state,
     CarSuspension& susp,
     const SuspFrame& frame,
+    const CarHitboxParams& hb,
     int wheel)
 {
     SuspensionWheelContribution contribution{};
 
     const int wheelIdx = frame.carIdx * NUM_WHEELS + wheel;
     const float dist = __ldg(&susp.rayDist[wheelIdx]);
-    if (dist > suspRayLength(wheel)) return contribution;
+    if (dist > suspRayLength(wheel, hb)) return contribution;
 
     contribution.source = __ldg(&state->cars.wheelSource[wheelIdx]);
-    const float radius = suspRadius(wheel);
-    const float restLen = suspRestLength(wheel);
+    const float radius = suspRadius(wheel, hb);
+    const float restLen = suspRestLength(wheel, hb);
     const float suspLen = fminf(
         fmaxf(dist - radius, restLen - MAX_SUSPENSION_TRAVEL),
         restLen + MAX_SUSPENSION_TRAVEL);
 
     const Vec3 normal = Vec3::ldg(susp.rayNormal[wheelIdx]);
     const Vec3 hardPointRel =
-        frame.cenOffset + body.rot.toWorld(suspConnection(wheel));
+        frame.cenOffset + body.rot.toWorld(suspConnection(wheel, hb));
     const Vec3 fullRelPos = hardPointRel - frame.up * dist;
     const Vec3 pointVel = frame.vel + frame.ang.cross(fullRelPos);
     const float projVel = normal.dot(pointVel);
@@ -336,11 +337,12 @@ CARL_D CARL_FI void applyCarSuspension(
 
     SuspContactSummary contacts{};
     CarSuspension& susp = space->susp;
+    const CarHitboxParams hb = state->carHitbox(carIdx);
 
     for (int wheel = 0; wheel < NUM_WHEELS; wheel++)
     {
         const SuspensionWheelContribution contribution =
-            computeSuspWheel(body, state, susp, frame, wheel);
+            computeSuspWheel(body, state, susp, frame, hb, wheel);
 
         body.vel = body.vel + contribution.directVel;
         body.ang = body.ang + contribution.directAng;

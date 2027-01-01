@@ -20,7 +20,7 @@ CARL_D CARL_FI void respawnCar(
 
     state->cars.pos[carIdx] = { spawn.x, y, CAR_RESPAWN_Z };
     state->cars.cen[carIdx] = state->cars.pos[carIdx] 
-                            + rot.toWorld(CAR_OFFSETS);
+                            + rot.toWorld(state->carHitbox(carIdx).offsets);
     state->cars.rot[carIdx] = rot;
     state->cars.vel[carIdx] = Vec3::zero();
     state->cars.ang[carIdx] = Vec3::zero();

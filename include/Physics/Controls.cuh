@@ -21,6 +21,7 @@ CARL_D CARL_FI void processCarControls(
     {
         int surfaces = 0;
         int arenaWheels = 0;
+        const CarHitboxParams hb = state->carHitbox(carIdx);
 
         for (int wheel = 0; wheel < NUM_WHEELS; wheel++)
         {
@@ -29,7 +30,7 @@ CARL_D CARL_FI void processCarControls(
             const float length = space->susp.rayDist[index];
 
             if (source != WHEEL_SOURCE_ARENA) continue;
-            if (length > suspRayLength(wheel)) continue;
+            if (length > suspRayLength(wheel, hb)) continue;
 
             surfaces |= carArenaSurface(space->susp.rayNormal[index]);
             arenaWheels++;

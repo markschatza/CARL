@@ -2,27 +2,27 @@
 
 #include "../RLConstants.cuh"
 
-CARL_HD CARL_FI Vec3 suspConnection(int wheel)
+CARL_HD CARL_FI Vec3 suspConnection(int wheel, const CarHitboxParams& hb)
 {
-    const float x = wheel < 2 ? FRONT_SUSP_X : BACK_SUSP_X;
-    const float absY = wheel < 2 ? FRONT_SUSP_Y : BACK_SUSP_Y;
+    const float x = wheel < 2 ? hb.frontSuspX : hb.backSuspX;
+    const float absY = wheel < 2 ? hb.frontSuspY : hb.backSuspY;
     const float y = wheel & 1 ? -absY : absY;
     return { x, y, 0.f };
 }
 
-CARL_HD CARL_FI float suspRayLength(int wheel)
+CARL_HD CARL_FI float suspRayLength(int wheel, const CarHitboxParams& hb)
 {
-    return wheel < 2 ? FRONT_SUSP_RAY_LEN : BACK_SUSP_RAY_LEN;
+    return wheel < 2 ? hb.frontSuspRayLen : hb.backSuspRayLen;
 }
 
-CARL_HD CARL_FI float suspRadius(int wheel)
+CARL_HD CARL_FI float suspRadius(int wheel, const CarHitboxParams& hb)
 {
-    return wheel < 2 ? FRONT_WHEEL_RADIUS : BACK_WHEEL_RADIUS;
+    return wheel < 2 ? hb.frontWheelRadius : hb.backWheelRadius;
 }
 
-CARL_HD CARL_FI float suspRestLength(int wheel)
+CARL_HD CARL_FI float suspRestLength(int wheel, const CarHitboxParams& hb)
 {
-    return wheel < 2 ? FRONT_SUSPENSION_REST : BACK_SUSPENSION_REST;
+    return wheel < 2 ? hb.frontSuspRest : hb.backSuspRest;
 }
 
 CARL_HD CARL_FI float suspForceScale(int wheel)

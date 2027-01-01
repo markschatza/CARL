@@ -125,6 +125,7 @@ struct CarState
     DeviceArray<int>   wheelSource;         // Source of last wheel hit
     DeviceArray<int>   wheelContact;        // Last controller suspension contact
     DeviceArray<int>   arenaContactTick;    // Last arena contact tick
+    DeviceArray<uint8_t> hitbox;            // HitboxType per car (0=Octane, 1=Dominus)
 
     DeviceArray<CarControls>      controls;
     DeviceArray<CarInternalState> internal;
@@ -145,15 +146,17 @@ struct CarState
         , wheelSource(nTotalCars * NUM_WHEELS)
         , wheelContact(nTotalCars * NUM_WHEELS)
         , arenaContactTick(nTotalCars)
+        , hitbox(nTotalCars)
         , controls(nTotalCars)
         , internal(nTotalCars)
     {
         controls.fill(0);
+        hitbox.fill(HITBOX_OCTANE);
     }
 
     CARL_HD CARL_FI Vec3 getHitboxCenter(int i)
     {
-        return pos[i] + rot[i].toWorld(CAR_OFFSETS);
+        return pos[i] + rot[i].toWorld(carHitboxParams(hitbox[i]).offsets);
     }
 
     void reset()
@@ -207,6 +210,10 @@ struct GameState
     CARL_HD CARL_FI float ballArenaContactBreak() const { return modeBallArenaContactBreak(gameMode); }
     CARL_HD CARL_FI float carBallContactBreak() const { return modeCarBallContactBreak(gameMode); }
     CARL_HD CARL_FI Vec3 obsPositionScale() const { return modeObsPositionScale(gameMode); }
+    CARL_HD CARL_FI CarHitboxParams carHitbox(int carIdx) const
+    {
+        return carHitboxParams(cars.hitbox[carIdx]);
+    }
 
     CARL_D CARL_FI int laneTick(int lane) const
     {
@@ -235,7 +242,9 @@ struct GameState
 
     GameState(const int nSim, const int nBlue,
               const int nOrange, const int seed,
-              const GameMode gameMode = GAME_MODE_SOCCAR)
+              const GameMode gameMode = GAME_MODE_SOCCAR,
+              const HitboxType blueHitbox = HITBOX_OCTANE,
+              const HitboxType orangeHitbox = HITBOX_OCTANE)
         : nSim(nSim)
         , nBlue(nBlue)
         , nOrange(nOrange)
@@ -253,7 +262,22 @@ struct GameState
         , boostPadCooldowns(nSim * nBoostPads)
         , goals(nSim)
         , ballArenaContactTick(nSim)
-    {}
+    {
+        if (blueHitbox != HITBOX_OCTANE || orangeHitbox != HITBOX_OCTANE)
+        {
+            std::vector<uint8_t> hHitbox(nTotalCars);
+            for (int sim = 0; sim < nSim; sim++)
+            {
+                const int base = sim * nCars;
+                for (int c = 0; c < nCars; c++)
+                {
+                    hHitbox[base + c] = static_cast<uint8_t>(c < nBlue ? blueHitbox : orangeHitbox);
+                }
+            }
+            CUDA_CHECK(cudaMemcpy(cars.hitbox, hHitbox.data(),
+                nTotalCars * sizeof(uint8_t), CARL_HToD));
+        }
+    }
 
     void reset()
     {

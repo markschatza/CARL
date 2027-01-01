@@ -162,6 +162,7 @@ CARL_D CARL_FI void adjustInternalEdgeContact(
 
 CARL_D CARL_FI Contact edgeEdgeContact(
     const TriClip& tri,
+    const Vec3& halfEx,
     float minPen,
     int axisIdx,
     Vec3 sepNormal)
@@ -172,7 +173,7 @@ CARL_D CARL_FI Contact edgeEdgeContact(
 
     if (sepNormal.dot(triCenter) > 0.f) sepNormal = sepNormal.neg();
 
-    Vec3 carPoint = sepNormal.neg().sign() * CAR_HALF_EX;
+    Vec3 carPoint = sepNormal.neg().sign() * halfEx;
     carPoint[carAxisIdx] = 0.f;
     const Vec3 carAxis = WORLD_AXES[carAxisIdx];
 
@@ -200,8 +201,8 @@ CARL_D CARL_FI Contact edgeEdgeContact(
     const float carParamProj = carAxis.dot(pointOnTri - carPoint);
     const float carParam = clampf(
         carParamProj,
-        -CAR_HALF_EX[carAxisIdx],
-        CAR_HALF_EX[carAxisIdx]);
+        -halfEx[carAxisIdx],
+        halfEx[carAxisIdx]);
 
     const Vec3 pointOnCar = carPoint + carAxis * carParam;
     const Vec3 separation = pointOnTri - pointOnCar;
@@ -259,6 +260,7 @@ CARL_D CARL_FI int clipTriangleToCarFace(
     Vec3*& input,
     Vec3*& output,
     const TriClip& tri,
+    const Vec3& halfEx,
     int faceAxis)
 {
     int count = 3;
@@ -276,7 +278,7 @@ CARL_D CARL_FI int clipTriangleToCarFace(
             count = clipPlane(
                 input, count, output,
                 WORLD_AXES[axis] * (float)sign,
-                CAR_HALF_EX[axis]);
+                halfEx[axis]);
 
             Vec3* swap = input;
             input = output;
@@ -292,13 +294,14 @@ CARL_D CARL_FI void writeFaceContacts(
     int pairIdx,
     const Vec3* polygon,
     int vertexCount,
+    const Vec3& halfEx,
     Vec3 sepNormal,
     float minPen)
 {
     const int contactBase = pairIdx * MAX_PAIR_CONTACTS;
     const int faceAxis = sepNormal.abs().argMax();
     const Vec3 faceNormal = witnessFaceNormal(sepNormal);
-    const float faceDistance = CAR_HALF_EX[faceAxis];
+    const float faceDistance = halfEx[faceAxis];
     const float minDepth = -(minPen + CAR_CONTACT_BREAK);
 
     int count = 0;
@@ -326,6 +329,7 @@ CARL_D CARL_FI void writeFaceContacts(
 CARL_D CARL_FI void carArenaClipPair(
     ArenaMesh* __restrict__ arena,
     Workspace* __restrict__ space,
+    const Vec3& halfEx,
     int pairIdx)
 {
     const Vec3 sepNormal = Vec3::ldg(space->ctNrw.minAxis[pairIdx]);
@@ -337,7 +341,7 @@ CARL_D CARL_FI void carArenaClipPair(
     if (axisIdx >= 4)
     {
         const Contact contact = edgeEdgeContact(
-            tri, minPen, axisIdx, sepNormal);
+            tri, halfEx, minPen, axisIdx, sepNormal);
 
         writeCarTriContact(
             space->ctCon, contact, pairIdx * MAX_PAIR_CONTACTS);
@@ -354,13 +358,14 @@ CARL_D CARL_FI void carArenaClipPair(
 
     const int faceAxis = sepNormal.abs().argMax();
     const int vertexCount = clipTriangleToCarFace(
-        input, output, tri, faceAxis);
+        input, output, tri, halfEx, faceAxis);
 
     writeFaceContacts(
-        space, pairIdx, input, vertexCount, sepNormal, minPen);
+        space, pairIdx, input, vertexCount, halfEx, sepNormal, minPen);
 }
 
 CARL_D CARL_FI void carArenaClip(
+    GameState* __restrict__ state,
     ArenaMesh* __restrict__ arena,
     Workspace* __restrict__ space,
     int hitIdx)
@@ -373,5 +378,6 @@ CARL_D CARL_FI void carArenaClip(
 
     if (pairOffset >= carHitPairCount(space, carIdx)) return;
 
-    carArenaClipPair(arena, space, pairBase + pairOffset);
+    const Vec3 halfEx = state->carHitbox(carIdx).halfEx;
+    carArenaClipPair(arena, space, halfEx, pairBase + pairOffset);
 }

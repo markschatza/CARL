@@ -50,13 +50,14 @@ CARL_D CARL_FI int countWheelContacts(const ControlCtx& ctx)
 {
     const int base = NUM_WHEELS * ctx.carIdx;
     const CarSuspension& susp = ctx.space->susp;
+    const CarHitboxParams hb = ctx.state->carHitbox(ctx.carIdx);
     int conCount = 0;
 
     #pragma unroll
     for (int wheel = 0; wheel < NUM_WHEELS; wheel++)
     {
         const float dist = __ldg(&susp.rayDist[base + wheel]);
-        if (dist <= suspRayLength(wheel)) conCount++;
+        if (dist <= suspRayLength(wheel, hb)) conCount++;
     }
 
     return conCount;

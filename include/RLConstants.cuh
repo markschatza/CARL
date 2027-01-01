@@ -46,6 +46,12 @@ CARL_CONSTEXPR Vec3 ARENA_PLANE_NORMALS_6[6] = {
 
 // --- Car dimensions ---
 
+enum HitboxType : uint8_t
+{
+    HITBOX_OCTANE  = 0,
+    HITBOX_DOMINUS = 1
+};
+
 CARL_CONSTEXPR Vec3 CAR_EXTENTS = { 120.507f, 86.6994f,  38.6591f };
 constexpr float CAR_SHAPE_MARGIN = 1.932955f;
 CARL_CONSTEXPR Vec3 CAR_HALF_EX = {60.186455f, 43.282655f, 19.262505f};
@@ -311,6 +317,64 @@ constexpr float HOOPS_GOAL_SCORE_CENTER_Y = 2770.f;
 constexpr float HOOPS_GOAL_SCORE_RADIUS = 716.f;
 
 // --- Mode helpers ---
+
+struct CarHitboxParams
+{
+    Vec3  halfEx;
+    Vec3  offsets;
+    float shapeMargin;
+    Vec3  coreHalfEx;
+    float halfExLen;
+    float solverHalfExLen;
+    Vec3  invInertia;
+    float frontWheelRadius;
+    float backWheelRadius;
+    float frontSuspRest;
+    float backSuspRest;
+    float frontSuspX;
+    float frontSuspY;
+    float backSuspX;
+    float backSuspY;
+    float frontSuspRayLen;
+    float backSuspRayLen;
+};
+
+CARL_CONSTEXPR CarHitboxParams CAR_HITBOX_OCTANE = {
+    CAR_HALF_EX,
+    CAR_OFFSETS,
+    CAR_SHAPE_MARGIN,
+    CAR_BALL_CORE_HALF_EX,
+    76.595311f,
+    79.702698f,
+    CAR_INV_INERTIA,
+    FRONT_WHEEL_RADIUS, BACK_WHEEL_RADIUS,
+    FRONT_SUSPENSION_REST, BACK_SUSPENSION_REST,
+    FRONT_SUSP_X, FRONT_SUSP_Y,
+    BACK_SUSP_X, BACK_SUSP_Y,
+    FRONT_SUSP_RAY_LEN,
+    BACK_SUSP_RAY_LEN
+};
+
+CARL_CONSTEXPR CarHitboxParams CAR_HITBOX_DOMINUS = {
+    { 64.903501f, 42.579950f, 16.590000f },
+    { 9.0f, 0.f, 15.75f },
+    1.690000f,
+    { 63.213501f, 40.889950f, 14.900000f },
+    79.377230f,
+    82.028539f,
+    { 1.f / 125296.81f, 1.f / 269261.55f, 1.f / 361530.99f },
+    12.0f, 13.5f,
+    21.950001f, 21.849998f,
+    41.299999f, 31.100000f,
+    -43.750000f, 33.000000f,
+    21.950001f + MAX_SUSPENSION_TRAVEL + 12.0f - SUSPENSION_SUBTRACTION,
+    21.849998f + MAX_SUSPENSION_TRAVEL + 13.5f - SUSPENSION_SUBTRACTION
+};
+
+CARL_HD CARL_FI CarHitboxParams carHitboxParams(uint8_t hitbox)
+{
+    return hitbox == HITBOX_DOMINUS ? CAR_HITBOX_DOMINUS : CAR_HITBOX_OCTANE;
+}
 
 CARL_HD CARL_FI int modeNumBoostPads(GameMode mode)
 {

@@ -153,8 +153,13 @@ class TestHitboxParity(unittest.TestCase):
             carl.Env(1, 1, 1, 42, blue_hitbox="fennec")
         with self.assertRaises(ValueError):
             carl.Env(1, 1, 1, 42, orange_hitbox="merc")
+        with self.assertRaises(ValueError):
+            carl.Env(1, 1, 1, 42, blue_hitbox=99)
         with self.assertRaises(TypeError):
-            carl.Env(1, 1, 1, 42, blue_hitbox=1)
+            carl.Env(1, 1, 1, 42, blue_hitbox=True)
+        # Exported integer constants and mixed-case strings are accepted.
+        carl.Env(1, 1, 1, 42, blue_hitbox=carl.HITBOX_DOMINUS, orange_hitbox=carl.HITBOX_OCTANE)
+        carl.Env(1, 1, 1, 42, blue_hitbox="Dominus", orange_hitbox="OCTANE")
 
     def test_rest_and_drive_parity(self):
         for hb in ("octane", "dominus"):

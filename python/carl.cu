@@ -53,7 +53,14 @@ static HitboxType parseHitbox(py::object obj, const char* argName)
         if (s == "dominus") return HITBOX_DOMINUS;
         throw py::value_error(std::string(argName) + " must be 'octane' or 'dominus'");
     }
-    throw py::type_error(std::string(argName) + " must be a string ('octane' or 'dominus')");
+    if (py::isinstance<py::int_>(obj) && !py::isinstance<py::bool_>(obj))
+    {
+        const int v = obj.cast<int>();
+        if (v == HITBOX_OCTANE)  return HITBOX_OCTANE;
+        if (v == HITBOX_DOMINUS) return HITBOX_DOMINUS;
+        throw py::value_error(std::string(argName) + " integer must be HITBOX_OCTANE (0) or HITBOX_DOMINUS (1)");
+    }
+    throw py::type_error(std::string(argName) + " must be a string ('octane' or 'dominus') or HitboxType int");
 }
 
 static std::optional<BallPredHorizons> parseBallPredTicks(py::object obj)

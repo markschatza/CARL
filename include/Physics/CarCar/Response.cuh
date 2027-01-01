@@ -134,6 +134,9 @@ CARL_D CARL_FI void applyDemo(
     state->cars.pos[demo.victim] = pos;
     state->cars.cen[demo.victim] = cen;
     state->cars.rot[demo.victim] = rot;
+    state->cars.vel[demo.victim] = Vec3::zero();
+    state->cars.ang[demo.victim] = Vec3::zero();
+    state->cars.imp[demo.victim] = Vec3::zero();
     state->cars.isDemoed[demo.victim] = 1;
     state->cars.demoRespawnTimer[demo.victim] =
         DEMO_RESPAWN_TIME + PHYS_DT;

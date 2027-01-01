@@ -97,6 +97,19 @@ __global__ void ballSolveKernel(
 
 __global__ void ballSolveNativeKernel(
     GameState* __restrict__ state,
+    Workspace* __restrict__ space,
+    ArenaMesh* __restrict__ arena,
+    EventBuffer events);
+
+__global__ void ballSolveCoupledKernel(
+    GameState* __restrict__ state,
+    Workspace* __restrict__ space,
+    ArenaMesh* __restrict__ arena,
+    EventBuffer events);
+
+__global__ void ballSolveCoupledNativeKernel(
+    GameState* __restrict__ state,
+    Workspace* __restrict__ space,
     ArenaMesh* __restrict__ arena,
     EventBuffer events);
 

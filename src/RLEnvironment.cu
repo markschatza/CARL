@@ -154,7 +154,10 @@ void RLEnvironment::stepCarCarSolve(EventBuffer events)
     if (h_arena.hasNativeMetadata)
     {
         threadPerSimKernelConfig.launch(
-            ballSolveNativeKernel, d_state, d_arena, events);
+            ballSolveNativeKernel, d_state, d_space, d_arena, events);
+
+        threadPerSimKernelConfig.launch(
+            ballSolveCoupledNativeKernel, d_state, d_space, d_arena, events);
     }
     else
     {
@@ -163,6 +166,9 @@ void RLEnvironment::stepCarCarSolve(EventBuffer events)
 
         threadPerSimKernelConfig.launch(
             ballSolveKernel, d_state, d_space, d_arena, events);
+
+        threadPerSimKernelConfig.launch(
+            ballSolveCoupledKernel, d_state, d_space, d_arena, events);
     }
 }
 

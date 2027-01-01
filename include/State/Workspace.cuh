@@ -6,6 +6,8 @@
 #include "../Physics/SuspensionUtils.cuh"
 
 constexpr int MAX_BALL_ARENA_HITS = 32;
+constexpr int MAX_COUPLED_ARENA = 4;
+constexpr int MAX_COUPLED_CARS = 4;
 
 struct BroadPhase
 {
@@ -232,6 +234,12 @@ struct Workspace
     CarTriManifold ctMan;
     CarCarManifold ccMan;
     CarSuspension  susp;
+    DeviceArray<uint8_t> coupledBallMask;
+    DeviceArray<float4>  coupledArenaBuf;
+    DeviceArray<float4>  coupledCarBuf;
+    DeviceArray<int>     coupledCarIdx;
+    DeviceArray<Vec3>    coupledCarVecs;
+    DeviceArray<float>   coupledCarScalars;
 
     Workspace(int nSim, int nCars, int nTotalCars)
         : bp(nTotalCars, nSim)
@@ -242,6 +250,12 @@ struct Workspace
         , ctMan(nTotalCars)
         , ccMan(nSim, nCars)
         , susp(nTotalCars)
+        , coupledBallMask(nSim)
+        , coupledArenaBuf(nSim * MAX_COUPLED_ARENA * 10)
+        , coupledCarBuf(nSim * MAX_COUPLED_CARS * 16)
+        , coupledCarIdx(nSim * MAX_COUPLED_CARS)
+        , coupledCarVecs(nSim * MAX_COUPLED_CARS * 5)
+        , coupledCarScalars(nSim * MAX_COUPLED_CARS * 3)
     {}
 
     void reset()
@@ -253,5 +267,6 @@ struct Workspace
         ctMan.reset();
         ccMan.reset();
         susp.reset();
+        coupledBallMask.fill(0);
     }
 };

@@ -144,8 +144,14 @@ CARL_D CARL_NI void solveCarCarPair(
     const DemoHit demo = findDemo(state, pair, sat.minPen);
     SolverBody bodyA = loadSolverBody(state, carA);
     SolverBody bodyB = loadSolverBody(state, carB);
-    const Vec3 preVelA = bodyA.vel;
-    const Vec3 preVelB = bodyB.vel;
+    // carArenaSolveKernel already integrated tick gravity before car-car solve;
+    // strip it for airborne cars so bump direction/speed matches RocketSim.
+    const Vec3 preVelA = state->cars.internal[carA].isOnGround
+        ? bodyA.vel
+        : (bodyA.vel - WORLD_GRAVITY * PHYS_DT);
+    const Vec3 preVelB = state->cars.internal[carB].isOnGround
+        ? bodyB.vel
+        : (bodyB.vel - WORLD_GRAVITY * PHYS_DT);
     PairImpulse impulses[MAX_CAR_MANIFOLD_POINTS]{};
 
     solvePairContacts(bodyA, bodyB, pair.contacts, pair.count, impulses);
@@ -157,6 +163,7 @@ CARL_D CARL_NI void solveCarCarPair(
 
     if (demo.valid())
     {
+        // Bumper keeps collision response written above; victim vel/ang/imp zeroed in applyDemo.
         applyDemo(state, demo);
         events.car(demo.victim, EVENT_DEMOED);
 

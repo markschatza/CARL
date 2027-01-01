@@ -854,7 +854,7 @@ void EnvIO::packBallPred(
     {
         ballPredDirectKernel<<<perSimConfig.gridDim,
             perSimConfig.blockDim, 0, stream>>>(
-            d_state, d_bpPosBT, d_bpVelBT, horizons, activeMask);
+            d_state, d_arena, d_bpPosBT, d_bpVelBT, horizons, activeMask);
     }
     CUDA_CHECK(cudaGetLastError());
 
@@ -902,7 +902,7 @@ void EnvIO::packTransitionBallPred(GameState* d_state, ArenaMesh* d_arena, int f
     {
         ballPredDirectKernel<<<perSimConfig.gridDim,
             perSimConfig.blockDim, 0, stream>>>(
-            d_state, d_bpPosBT, d_bpVelBT, horizons, nullptr);
+            d_state, d_arena, d_bpPosBT, d_bpVelBT, horizons, nullptr);
     }
     CUDA_CHECK(cudaGetLastError());
 

@@ -178,6 +178,8 @@ CARL_D CARL_FI void tryStartDodge(ControlCtx& ctx)
     CarInternalState& s = ctx.internal();
     const CarControls& c = ctx.input();
 
+    if (s.isAutoFlipping) return;
+
     // A flip reset (landing on ball while airborne, then leaving) leaves
     // hasJumped false with a fresh dodge window. A normal jump sets it true
     // Either way the car can dodge if it still has a flip available

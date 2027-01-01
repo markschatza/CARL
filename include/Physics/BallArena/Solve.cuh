@@ -321,7 +321,10 @@ CARL_D CARL_NI Vec3 solveCoupledBallContacts(
         {
             if (state->isHoops())
             {
-                aCount = gatherAnalyticHoopsContacts(arenaContacts, ballPos);
+                BallArenaContact tmp[6];
+                const int n = gatherAnalyticHoopsContacts(tmp, ballPos);
+                aCount = n < MAX_COUPLED_ARENA ? n : MAX_COUPLED_ARENA;
+                for (int i = 0; i < aCount; i++) arenaContacts[i] = tmp[i];
             }
             else
             {
@@ -608,13 +611,13 @@ CARL_D CARL_FI void solveBallForSimImpl(
         nCarHits++;
     }
 
-    if (nCarHits >= 2 || (nCarHits == 1 && arenaCount > 0))
+    if (nCarHits >= 2 || (nCarHits == 1 && !sleeping && arenaCount > 0))
     {
         if (space != nullptr)
         {
             state->ball.vel[ballIdx] = ballVel;
             state->ball.ang[ballIdx] = ballAng;
-            space->coupledBallMask[simIdx] = (arenaCount > 0) ? 2 : 1;
+            space->coupledBallMask[simIdx] = (!sleeping && arenaCount > 0) ? 2 : 1;
             return;
         }
         solveBallCarForSim(state, simIdx, preSolveVel, touches, events);

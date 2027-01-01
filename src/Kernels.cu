@@ -278,13 +278,38 @@ __global__ void ballSolveKernel(
 
 __global__ void ballSolveNativeKernel(
     GameState* __restrict__ state,
+    Workspace* __restrict__ space,
     ArenaMesh* __restrict__ arena,
     EventBuffer events)
 {
     const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
     if (simIdx >= state->nSim) return;
 
-    solveBallForSimImpl<true>(state, arena, simIdx, events.touches, events);
+    solveBallForSimImpl<true>(state, arena, simIdx, events.touches, events, space);
+}
+
+__global__ void ballSolveCoupledKernel(
+    GameState* __restrict__ state,
+    Workspace* __restrict__ space,
+    ArenaMesh* __restrict__ arena,
+    EventBuffer events)
+{
+    const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (simIdx >= state->nSim) return;
+
+    solveBallCoupledForSimImpl<false>(state, space, arena, simIdx, events.touches, events);
+}
+
+__global__ void ballSolveCoupledNativeKernel(
+    GameState* __restrict__ state,
+    Workspace* __restrict__ space,
+    ArenaMesh* __restrict__ arena,
+    EventBuffer events)
+{
+    const int simIdx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (simIdx >= state->nSim) return;
+
+    solveBallCoupledForSimImpl<true>(state, space, arena, simIdx, events.touches, events);
 }
 
 __global__ void integrateCarsKernel(GameState* __restrict__ state)

@@ -12,16 +12,21 @@
 
 constexpr float BP_SIDE_X = 4096.f;
 constexpr float BP_BACK_Y = 5120.f;
-constexpr float BP_CEIL_Z = 2044.f;
+constexpr float BP_CEIL_Z = 2048.f;
 constexpr float BP_CORNER_SUM = 8064.f;
-constexpr float BP_GOAL_CORNER_X = 800.f;
-constexpr float BP_GOAL_CORNER_Z = 544.f;
-constexpr float BP_GOAL_HALF_WIDTH = 896.f;
-constexpr float BP_GOAL_HEIGHT = 640.f;
-constexpr float BP_GOAL_BEVEL = 8.f;
-constexpr float BP_GOAL_FILLET_R = 96.f;
-constexpr float BP_R_FLOOR = 256.f;
+constexpr float BP_R_FLOOR_SIDE = 256.f;
+constexpr float BP_R_FLOOR_CORNER = 256.f;
+constexpr float BP_R_FLOOR_BACK = 160.f;
+constexpr float BP_R_FLOOR_BACK_GOAL = 96.f;
 constexpr float BP_R_CEIL = 512.f;
+
+// Vertical corner-to-45-degree fillets fitted to assets/arena.obj (rms <= 0.23 UU)
+constexpr float BP_VCORNER_BACK_CX = 2587.645f;
+constexpr float BP_VCORNER_BACK_CY = 4253.265f;
+constexpr float BP_VCORNER_BACK_R = 864.996f;
+constexpr float BP_VCORNER_SIDE_CX = 3233.469f;
+constexpr float BP_VCORNER_SIDE_CY = 3613.837f;
+constexpr float BP_VCORNER_SIDE_R = 860.404f;
 
 CARL_D CARL_FI void bpPushContact(
     BallArenaContact* contacts,
@@ -41,75 +46,23 @@ CARL_D CARL_FI void bpPushContact(
     }
 }
 
-// Compute inward 2D distance and normal to the rounded goal-opening cross-section in (ax, z).
-CARL_D CARL_FI void bpGoalMouthProfile(
-    float ax,
-    float z,
-    float sx,
-    float shrink,
-    float& outDist,
-    Vec3& outNormal,
-    float& outEdgeX,
-    float& outEdgeZ)
+CARL_D CARL_FI bool soccarBallNearGoalMouth(const Vec3& center)
 {
-    const float gw = BP_GOAL_HALF_WIDTH + BP_GOAL_BEVEL - shrink;
-    const float gh = BP_GOAL_HEIGHT + BP_GOAL_BEVEL - shrink;
-    if (ax > BP_GOAL_CORNER_X && z > BP_GOAL_CORNER_Z)
-    {
-        const float cornerR = BP_GOAL_FILLET_R + BP_GOAL_BEVEL - shrink;
-        const float ux = ax - BP_GOAL_CORNER_X;
-        const float uz = z - BP_GOAL_CORNER_Z;
-        const float r = sqrtf(ux * ux + uz * uz);
-        if (r > 1e-4f)
-        {
-            const float inv = 1.f / r;
-            outDist = cornerR - r;
-            outNormal = { -sx * ux * inv, 0.f, -uz * inv };
-            outEdgeX = sx * (BP_GOAL_CORNER_X + cornerR * ux * inv);
-            outEdgeZ = BP_GOAL_CORNER_Z + cornerR * uz * inv;
-            return;
-        }
-    }
-
-    const float dx = gw - ax;
-    const float dz = gh - z;
-    if (dx < dz)
-    {
-        outDist = dx;
-        outNormal = { -sx, 0.f, 0.f };
-        outEdgeX = sx * gw;
-        outEdgeZ = z;
-    }
-    else
-    {
-        outDist = dz;
-        outNormal = { 0.f, 0.f, -1.f };
-        outEdgeX = ax * sx;
-        outEdgeZ = gh;
-    }
+    return fabsf(center.x) <= 1050.f && fabsf(center.y) >= 4990.f && center.z <= 760.f;
 }
 
-// Register-only analytic Soccar SDF matching floor/walls/ceiling, 45-degree corners,
-// floor (R=256) / ceiling (R=512) fillets, and chamfered rounded goal mouth / tunnel.
-CARL_D CARL_FI int gatherAnalyticSoccarContacts(
-    BallArenaContact* contacts,
-    const Vec3& center)
+// Compute inward 2D distance and normal to the rounded vertical arena perimeter in (ax, ay),
+// including the curved transitions between the side/back walls and the 45-degree corner wall.
+CARL_D CARL_FI void bpPerimeterWallProfile(
+    float ax,
+    float ay,
+    float sx,
+    float sy,
+    float& outDist,
+    Vec3& outNormal)
 {
-    int count = 0;
-    const float ax = fabsf(center.x);
-    const float ay = fabsf(center.y);
-    const float sx = center.x >= 0.f ? 1.f : -1.f;
-    const float sy = center.y >= 0.f ? 1.f : -1.f;
-
-    float mouthDistOuter = 0.f;
-    Vec3 mouthNormalOuter = Vec3::zero();
-    float rimX = center.x;
-    float rimZ = center.z;
-    bpGoalMouthProfile(ax, center.z, sx, 0.f, mouthDistOuter, mouthNormalOuter, rimX, rimZ);
-    const bool inGoalOpening = mouthDistOuter > 0.f;
-
     const float distSide = BP_SIDE_X - ax;
-    const float distBack = inGoalOpening ? 1e6f : (BP_BACK_Y - ay);
+    const float distBack = BP_BACK_Y - ay;
     const float distCorner = (BP_CORNER_SUM - (ax + ay)) * SQRT_1_2;
 
     float wallDist = distSide;
@@ -125,15 +78,87 @@ CARL_D CARL_FI int gatherAnalyticSoccarContacts(
         wn = { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f };
     }
 
-    if (center.z < BP_R_FLOOR && wallDist < BP_R_FLOOR)
+    // Back-wall to 45-degree corner vertical fillet
+    const float bdx = ax - BP_VCORNER_BACK_CX;
+    const float bdy = ay - BP_VCORNER_BACK_CY;
+    if (bdx > 0.f && bdy > 0.f && bdx < bdy)
     {
-        const float u = BP_R_FLOOR - wallDist;
-        const float v = BP_R_FLOOR - center.z;
+        const float r = sqrtf(bdx * bdx + bdy * bdy);
+        if (r > 1e-4f)
+        {
+            const float d = BP_VCORNER_BACK_R - r;
+            if (d < wallDist)
+            {
+                const float inv = 1.f / r;
+                wallDist = d;
+                wn = { -sx * bdx * inv, -sy * bdy * inv, 0.f };
+            }
+        }
+    }
+
+    // Side-wall to 45-degree corner vertical fillet
+    const float sdx = ax - BP_VCORNER_SIDE_CX;
+    const float sdy = ay - BP_VCORNER_SIDE_CY;
+    if (sdx > 0.f && sdy > 0.f && sdy < sdx)
+    {
+        const float r = sqrtf(sdx * sdx + sdy * sdy);
+        if (r > 1e-4f)
+        {
+            const float d = BP_VCORNER_SIDE_R - r;
+            if (d < wallDist)
+            {
+                const float inv = 1.f / r;
+                wallDist = d;
+                wn = { -sx * sdx * inv, -sy * sdy * inv, 0.f };
+            }
+        }
+    }
+
+    outDist = wallDist;
+    outNormal = wn;
+}
+
+// Register-only analytic Soccar SDF matching floor/walls/ceiling, 45-degree corners,
+// vertical corner-to-wall fillets, back/side/corner floor fillets (R=160/256 with [960,1344]
+// smoothstep to R=96), and ceiling fillets (z=2048, R=512).
+CARL_D CARL_FI int gatherAnalyticSoccarContacts(
+    BallArenaContact* contacts,
+    const Vec3& center)
+{
+    int count = 0;
+    const float ax = fabsf(center.x);
+    const float ay = fabsf(center.y);
+    const float sx = center.x >= 0.f ? 1.f : -1.f;
+    const float sy = center.y >= 0.f ? 1.f : -1.f;
+
+    float wallDist = 0.f;
+    Vec3 wn = Vec3::zero();
+    bpPerimeterWallProfile(ax, ay, sx, sy, wallDist, wn);
+
+    // Select floor fillet radius matching arena.obj:
+    // side & 45-degree corner = 256, back wall = 160 (tapering to 96 over |x| in [960, 1344]).
+    float rFloor = BP_R_FLOOR_SIDE;
+    if (fabsf(wn.y) > 0.99f)
+    {
+        const float t = clampf((ax - 960.f) / 384.f, 0.f, 1.f);
+        rFloor = BP_R_FLOOR_BACK_GOAL + (BP_R_FLOOR_BACK - BP_R_FLOOR_BACK_GOAL) * (t * t * (3.f - 2.f * t));
+    }
+    else if (fabsf(wn.x) > 0.1f && fabsf(wn.y) > 0.1f)
+    {
+        // Blend smoothly between back (160) and 45-deg corner (256) around the vertical fillet
+        const float tBack = clampf((fabsf(wn.y) - SQRT_1_2) / (1.f - SQRT_1_2), 0.f, 1.f);
+        rFloor = BP_R_FLOOR_CORNER + (BP_R_FLOOR_BACK - BP_R_FLOOR_CORNER) * (tBack * tBack * (3.f - 2.f * tBack));
+    }
+
+    if (center.z < rFloor && wallDist < rFloor)
+    {
+        const float u = rFloor - wallDist;
+        const float v = rFloor - center.z;
         const float r = sqrtf(u * u + v * v);
         if (r > 1e-4f)
         {
             const Vec3 normal = (wn * u + WORLD_Z * v) * (1.f / r);
-            bpPushContact(contacts, count, center, normal, BALL_COLLISION_RADIUS - (BP_R_FLOOR - r));
+            bpPushContact(contacts, count, center, normal, BALL_COLLISION_RADIUS - (rFloor - r));
         }
     }
     else if (center.z > (BP_CEIL_Z - BP_R_CEIL) && wallDist < BP_R_CEIL)
@@ -151,59 +176,7 @@ CARL_D CARL_FI int gatherAnalyticSoccarContacts(
     {
         bpPushContact(contacts, count, center, WORLD_Z, BALL_COLLISION_RADIUS - center.z);
         bpPushContact(contacts, count, center, { 0.f, 0.f, -1.f }, BALL_COLLISION_RADIUS - (BP_CEIL_Z - center.z));
-        bpPushContact(contacts, count, center, { -sx, 0.f, 0.f }, BALL_COLLISION_RADIUS - distSide);
-        if (!inGoalOpening)
-        {
-            bpPushContact(contacts, count, center, { 0.f, -sy, 0.f }, BALL_COLLISION_RADIUS - distBack);
-        }
-        bpPushContact(contacts, count, center, { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }, BALL_COLLISION_RADIUS - distCorner);
-    }
-
-    if ((inGoalOpening || ay > BP_BACK_Y)
-        && ay > (BP_BACK_Y - BALL_COLLISION_RADIUS - BALL_ARENA_CONTACT_BREAK)
-        && ax < (BP_GOAL_HALF_WIDTH + BP_GOAL_BEVEL + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK)
-        && center.z < (BP_GOAL_HEIGHT + BP_GOAL_BEVEL + BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK))
-    {
-        const float u = ay - BP_BACK_Y;
-        const float v = mouthDistOuter;
-        if (u >= BP_GOAL_BEVEL)
-        {
-            bpPushContact(
-                contacts,
-                count,
-                center,
-                mouthNormalOuter,
-                BALL_COLLISION_RADIUS - (v - BP_GOAL_BEVEL));
-        }
-        else
-        {
-            const float t = fminf(fmaxf(0.5f * (u + v), 0.f), BP_GOAL_BEVEL);
-            if (t > 0.f && t < BP_GOAL_BEVEL)
-            {
-                const Vec3 chamferNormal = {
-                    mouthNormalOuter.x * SQRT_1_2,
-                    -sy * SQRT_1_2,
-                    mouthNormalOuter.z * SQRT_1_2,
-                };
-                const float chamferDist = (v - u) * SQRT_1_2;
-                bpPushContact(contacts, count, center, chamferNormal, BALL_COLLISION_RADIUS - chamferDist);
-            }
-            else
-            {
-                const float du = u - t;
-                const float dv = v - t;
-                const float dist = sqrtf(du * du + dv * dv);
-                if (dist > 1e-4f)
-                {
-                    const Vec3 rimNormal = Vec3{
-                        mouthNormalOuter.x * dv,
-                        sy * du,
-                        mouthNormalOuter.z * dv,
-                    } * (1.f / dist);
-                    bpPushContact(contacts, count, center, rimNormal, BALL_COLLISION_RADIUS - dist);
-                }
-            }
-        }
+        bpPushContact(contacts, count, center, wn, BALL_COLLISION_RADIUS - wallDist);
     }
 
     return count;
@@ -212,7 +185,8 @@ CARL_D CARL_FI int gatherAnalyticSoccarContacts(
 CARL_D CARL_FI void ballOnlyTick(
     Vec3& posBT,
     Vec3& velBT,
-    Vec3& ang)
+    Vec3& ang,
+    ArenaMesh* __restrict__ arena = nullptr)
 {
     if (velBT.lenSq() == 0.f && ang.lenSq() == 0.f)
     {
@@ -245,7 +219,9 @@ CARL_D CARL_FI void ballOnlyTick(
     else
     {
         BallArenaContact contacts[8];
-        const int count = gatherAnalyticSoccarContacts(contacts, pos);
+        const int count = (arena && soccarBallNearGoalMouth(pos))
+            ? gatherDefaultBallArenaContacts(contacts, pos, arena)
+            : gatherAnalyticSoccarContacts(contacts, pos);
         if (count == 0)
         {
             velBT = preSolveBT;
@@ -430,6 +406,7 @@ CARL_D CARL_FI void ballOnlyTickHoops(
 
 __global__ void ballPredDirectKernel(
     GameState* __restrict__ state,
+    ArenaMesh* __restrict__ arena,
     Vec3* __restrict__ predPosBT,
     Vec3* __restrict__ predVelBT,
     BallPredHorizons horizons,
@@ -458,7 +435,7 @@ __global__ void ballPredDirectKernel(
 
     for (int tick = 1; tick <= maxTick; tick++)
     {
-        ballOnlyTick(pBT, vBT, a);
+        ballOnlyTick(pBT, vBT, a, arena);
 
         while (nextOut < BALL_PRED_COUNT && tick == horizons.ticks[nextOut])
         {

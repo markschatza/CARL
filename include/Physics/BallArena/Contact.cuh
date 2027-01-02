@@ -717,6 +717,28 @@ CARL_D CARL_FI bool hoopsBallInMeshFreeInterior(const Vec3& pos)
     return ax < 2405.f && ay < 3065.f && (ax + ay) < 5015.f && !hoopsBallNearRim(pos);
 }
 
+// Strictly clear of all Dunk House meshes (mesh_0..11) and analytic walls/floor/ceiling:
+//   - inner box: |x| < 2405, |y| < 3065, |x|+|y| < 5015, z in (105, 1715)
+//   - mid-air band above/below floor/ceiling bevels (mesh_4/6 min|x|=2966.4, mesh_5/7 min|y|=3583.6,
+//     mesh_8..11 min(|x|+|y|)=5320.5 for z in [195, 1625]): z in (296, 1524), |x| < 2860, |y| < 3478, |x|+|y| < 5215
+//   - excluding rims/nets via !hoopsBallNearRim(pos)
+CARL_D CARL_FI bool hoopsBallInFreeFlight(const Vec3& pos)
+{
+    if (hoopsBallNearRim(pos)) return false;
+    const float ax = fabsf(pos.x);
+    const float ay = fabsf(pos.y);
+    const float asum = ax + ay;
+    if (pos.z > 296.f && pos.z < 1524.f && ax < 2860.f && ay < 3478.f && asum < 5215.f)
+        return true;
+    return pos.z > 105.f && pos.z < 1715.f && ax < 2405.f && ay < 3065.f && asum < 5015.f;
+}
+
+CARL_D CARL_FI bool hoopsBallCellEmpty(const Vec3& pos, const ArenaMesh* arena)
+{
+    const int cellIdx = arena->ballCell3DToFlatIdx(arena->aabbToBallCell3D(pos));
+    return __ldg(&arena->ballPrefix[cellIdx]) == __ldg(&arena->ballPrefix[cellIdx + 1]);
+}
+
 // Exact floor (z=0) or ceiling (z=HOOPS_CEILING) contact inside hoopsBallInMeshFreeInterior().
 CARL_D CARL_FI int gatherHoopsFlatPlaneContact(
     BallArenaContact* contacts,

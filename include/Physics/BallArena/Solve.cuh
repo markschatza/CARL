@@ -180,7 +180,14 @@ CARL_D CARL_FI Vec3 solveBallArenaImpl(
         if (state->isHoops())
         {
             const Vec3 p = state->ball.pos[ballIdx];
-            if (hoopsBallInMeshFreeInterior(p))
+            if (hoopsBallInFreeFlight(p))
+            {
+                if (events.enabled()) events.ballSurface(ballIdx, 0);
+                if (!sleeping) state->ball.vel[ballIdx] = preSolveVel;
+                return Vec3::zero();
+            }
+            const bool clearOfWalls = fabsf(p.x) < 2865.f && fabsf(p.y) < 3480.f;
+            if (clearOfWalls && (hoopsBallInMeshFreeInterior(p) || hoopsBallCellEmpty(p, arena)))
             {
                 if (p.z > 105.f && p.z < 1715.f)
                 {
@@ -320,7 +327,9 @@ CARL_D CARL_NI Vec3 solveCoupledBallContacts(
     {
         if constexpr (NativeMetadata)
         {
-            if (state->isHoops() && hoopsBallInMeshFreeInterior(ballPos))
+            if (state->isHoops()
+                && fabsf(ballPos.x) < 2865.f && fabsf(ballPos.y) < 3480.f
+                && (hoopsBallInMeshFreeInterior(ballPos) || hoopsBallCellEmpty(ballPos, arena)))
             {
                 aCount = gatherHoopsFlatPlaneContact(arenaContacts, ballPos);
             }

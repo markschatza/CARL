@@ -128,8 +128,12 @@ HoopsHostGeometry buildHoopsGeometry()
 
     // Build a fine, ball-radius-padded broadphase grid dedicated to single-cell
     // ball-mesh queries (excludes synthetic nativeMesh < 0 plane quads).
-    const Vec3 ballMargin = Vec3::fill(
-        HOOPS_BALL_COLLISION_RADIUS + HOOPS_BALL_ARENA_CONTACT_BREAK + 1.f);
+    // Filter cells with exact sphere-to-AABB distance culling so rim/net cells
+    // do not accumulate distant triangles from cube-padded bounding boxes.
+    const float ballMarginVal =
+        HOOPS_BALL_COLLISION_RADIUS + HOOPS_BALL_ARENA_CONTACT_BREAK + 1.f;
+    const float ballMarginSq = ballMarginVal * ballMarginVal;
+    const Vec3 ballMargin = Vec3::fill(ballMarginVal);
     const int bWidth = (int)HOOPS_BALL_GRID_DIMS.x;
     const int bCross = bWidth * (int)HOOPS_BALL_GRID_DIMS.y;
     const int bCells = bCross * (int)HOOPS_BALL_GRID_DIMS.z;
@@ -138,16 +142,39 @@ HoopsHostGeometry buildHoopsGeometry()
     for (int i = 0; i < (int)g.tris.size(); i++)
     {
         if (g.nativeMesh[i] < 0) continue;
+        const Vec3 tMin = g.aabbMin[i];
+        const Vec3 tMax = g.aabbMax[i];
         const Int3 lo = aabbToCell3D(
-            g.aabbMin[i] - ballMargin, HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
+            tMin - ballMargin, HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
         const Int3 hi = aabbToCell3D(
-            g.aabbMax[i] + ballMargin, HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
+            tMax + ballMargin, HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
 
         for (int x = lo.x; x <= hi.x; x++)
-        for (int y = lo.y; y <= hi.y; y++)
-        for (int z = lo.z; z <= hi.z; z++)
         {
-            ballCells[cell3DToFlatIdx({ x, y, z }, bWidth, bCross)].push_back(i);
+            const float cMinX = HOOPS_ARENA_MIN.x + x * HOOPS_BALL_CELL_SIZE.x;
+            const float cMaxX = cMinX + HOOPS_BALL_CELL_SIZE.x;
+            const float dx = tMax.x < cMinX ? (cMinX - tMax.x) : (tMin.x > cMaxX ? (tMin.x - cMaxX) : 0.f);
+            const float dx2 = dx * dx;
+            if (dx2 > ballMarginSq) continue;
+
+            for (int y = lo.y; y <= hi.y; y++)
+            {
+                const float cMinY = HOOPS_ARENA_MIN.y + y * HOOPS_BALL_CELL_SIZE.y;
+                const float cMaxY = cMinY + HOOPS_BALL_CELL_SIZE.y;
+                const float dy = tMax.y < cMinY ? (cMinY - tMax.y) : (tMin.y > cMaxY ? (tMin.y - cMaxY) : 0.f);
+                const float dxy2 = dx2 + dy * dy;
+                if (dxy2 > ballMarginSq) continue;
+
+                for (int z = lo.z; z <= hi.z; z++)
+                {
+                    const float cMinZ = HOOPS_ARENA_MIN.z + z * HOOPS_BALL_CELL_SIZE.z;
+                    const float cMaxZ = cMinZ + HOOPS_BALL_CELL_SIZE.z;
+                    const float dz = tMax.z < cMinZ ? (cMinZ - tMax.z) : (tMin.z > cMaxZ ? (tMin.z - cMaxZ) : 0.f);
+                    if (dxy2 + dz * dz > ballMarginSq) continue;
+
+                    ballCells[cell3DToFlatIdx({ x, y, z }, bWidth, bCross)].push_back(i);
+                }
+            }
         }
     }
 

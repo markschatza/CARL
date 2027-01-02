@@ -368,7 +368,13 @@ CARL_D CARL_FI void ballOnlyTickHoops(
     const Vec3 dampedBT = velBT * dragFactor;
     const Vec3 preSolveBT = dampedBT + (WORLD_GRAVITY * .02f) * PHYS_DT;
 
-    if (hoopsBallInMeshFreeInterior(pos))
+    const bool clearOfWalls = fabsf(pos.x) < 2865.f && fabsf(pos.y) < 3480.f;
+    if (hoopsBallInFreeFlight(pos))
+    {
+        velBT = preSolveBT;
+        posBT = posBT + velBT * PHYS_DT;
+    }
+    else if (clearOfWalls && (hoopsBallInMeshFreeInterior(pos) || hoopsBallCellEmpty(pos, arena)))
     {
         if (pos.z > 105.f && pos.z < 1715.f)
         {

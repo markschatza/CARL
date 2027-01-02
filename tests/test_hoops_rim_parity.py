@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 from carl.gymnasium.torch import CARLTorchVectorEnv
+from tests.test_hoops_parity import _park_demoed_cars
 
 try:
     import RocketSim as rs
@@ -17,24 +18,6 @@ try:
 except ImportError:
     rs = None
     _HAS_RS = False
-
-
-def _park_demoed_cars(env: CARLTorchVectorEnv) -> None:
-    n_sim = env.n_sim
-    n_cars = env.n_cars
-    car_pos = torch.zeros((n_sim, n_cars, 3), device=env.device, dtype=torch.float32)
-    for c in range(n_cars):
-        car_pos[:, c, 0] = 2000.0 if c % 2 == 0 else -2000.0
-        car_pos[:, c, 1] = 0.0
-        car_pos[:, c, 2] = 17.0
-    car_rot = (
-        torch.tensor([0.0, 0.0, 0.0, 1.0], device=env.device, dtype=torch.float32)
-        .view(1, 1, 4)
-        .repeat(n_sim, n_cars, 1)
-    )
-    zeros = torch.zeros((n_sim, n_cars, 3), device=env.device, dtype=torch.float32)
-    demoed = torch.ones((n_sim, n_cars), device=env.device, dtype=torch.bool)
-    env.set_car(car_pos, car_rot, zeros, zeros, demoed)
 
 
 def _run_carl(
@@ -135,13 +118,37 @@ class TestHoopsRimParity(unittest.TestCase):
                 failures.append(f"{name}: score mismatch RS={rs_scored} CARL={bool(carl_scored[i])}")
                 continue
             if i >= len(exact_shots):
-                self.assertFalse(rs_scored, f"Expected {name} not to score")
+                if rs_scored:
+                    failures.append(f"{name}: expected boundary shot not to score")
                 continue
             stop = int(carl_gtick[i])
             if stop > 0:
                 max_err = float(np.linalg.norm(carl_trajs[i, :stop] - rs_traj[:stop], axis=-1).max())
                 if max_err > 0.1:
                     failures.append(f"{name}: max_err={max_err:.4f} uu (stop={stop})")
+        self.assertEqual(failures, [], "\n".join(failures))
+
+    def test_hoops_corner_and_bevel_parity(self) -> None:
+        shots = [
+            # Diagonal corners (|x| + |y| = 5782.3535) match exact plane
+            ("corner_pp", (2200.0, 2600.0, 500.0), (1500.0, 1500.0, 200.0), 0.1),
+            ("corner_mm", (-2200.0, -2600.0, 500.0), (-1500.0, -1500.0, 200.0), 0.1),
+            # Floor/ceiling-wall bevel (R = 192): smooth analytic arc vs coarse polygon segments
+            ("floor_bevel_side", (2700.0, 0.0, 140.0), (1000.0, 0.0, -100.0), 40.0),
+            ("ceil_bevel_side", (2700.0, 0.0, 1680.0), (1000.0, 0.0, 100.0), 20.0),
+        ]
+        steps = 120
+        carl_trajs, carl_scored, _ = _run_carl([(n, p, v) for n, p, v, _ in shots], steps)
+        rs_arena = make_rocketsim_hoops_arena()
+        failures: list[str] = []
+        for i, (name, p0, v0, tol) in enumerate(shots):
+            rs_traj, rs_scored = _run_rs(rs_arena, p0, v0, steps)
+            if bool(carl_scored[i]) != rs_scored:
+                failures.append(f"{name}: score mismatch RS={rs_scored} CARL={bool(carl_scored[i])}")
+                continue
+            max_err = float(np.linalg.norm(carl_trajs[i] - rs_traj, axis=-1).max())
+            if max_err > tol:
+                failures.append(f"{name}: max_err={max_err:.4f} uu > {tol}")
         self.assertEqual(failures, [], "\n".join(failures))
 
     def test_hoops_random_rim_and_net_shots_match_rocketsim(self) -> None:
@@ -172,6 +179,8 @@ class TestHoopsRimParity(unittest.TestCase):
             if not carl_scored[i] and not sc:
                 errs_60.append(float(np.linalg.norm(carl_trajs[i, 59] - rs_traj[59])))
 
+        # RocketSim's own Orange-vs-Blue BVH noise floor on these shots is ~96.5% goal_agree
+        # and ~4.1 uu median error at tick 60.
         goal_agree = float(np.mean(carl_scored == rs_scored))
         self.assertGreaterEqual(goal_agree, 0.93, f"goal_agree={goal_agree:.3f}")
         self.assertLessEqual(
@@ -184,15 +193,15 @@ class TestHoopsRimParity(unittest.TestCase):
         self.assertLess(med_60, 8.0, f"@60t median err={med_60:.3f} uu")
 
     def test_hoops_ball_prediction_matches_live_and_rocketsim_on_rim(self) -> None:
-        shots = [
-            ("net_ramp_z120", (0.0, 1950.0, 120.0), (0.0, 600.0, 0.0)),
-            ("net_ramp_z200", (0.0, 1950.0, 200.0), (0.0, 600.0, 0.0)),
-            ("blue_drop_y-2200", (0.0, -2200.0, 520.0), (0.0, 0.0, -400.0)),
-            ("blue_drop_y-2240", (0.0, -2240.0, 520.0), (0.0, 0.0, -400.0)),
-            ("blue_drop_y-2300", (0.0, -2300.0, 520.0), (0.0, 0.0, -400.0)),
-            ("orange_drop_y2300", (0.0, 2300.0, 520.0), (0.0, 0.0, -400.0)),
-            ("front_rim_high", (0.0, 1800.0, 380.0), (0.0, 1200.0, 420.0)),
-            ("backboard_bank", (0.0, 2200.0, 600.0), (0.0, 1400.0, 150.0)),
+        shots: list[tuple[str, tuple[float, float, float], tuple[float, float, float], bool]] = [
+            ("net_ramp_z120", (0.0, 1950.0, 120.0), (0.0, 600.0, 0.0), True),
+            ("net_ramp_z200", (0.0, 1950.0, 200.0), (0.0, 600.0, 0.0), True),
+            ("blue_drop_y-2200", (0.0, -2200.0, 520.0), (0.0, 0.0, -400.0), True),
+            ("blue_drop_y-2240", (0.0, -2240.0, 520.0), (0.0, 0.0, -400.0), True),
+            ("blue_drop_y-2300", (0.0, -2300.0, 520.0), (0.0, 0.0, -400.0), True),
+            ("orange_drop_y2300", (0.0, 2300.0, 520.0), (0.0, 0.0, -400.0), False),
+            ("front_rim_high", (0.0, 1800.0, 380.0), (0.0, 1200.0, 420.0), False),
+            ("backboard_bank", (0.0, 2200.0, 600.0), (0.0, 1400.0, 150.0), False),
         ]
         n = len(shots)
         ticks = (16, 32, 60, 120, 180)
@@ -229,7 +238,7 @@ class TestHoopsRimParity(unittest.TestCase):
                 if t in ticks:
                     h = ticks.index(t)
                     live = obs.view(n, 2, -1)[:, 0, 0:3].cpu().numpy()
-                    for i, (name, _, _) in enumerate(shots):
+                    for i, (name, _, _, _) in enumerate(shots):
                         if scored[i]:
                             continue
                         err = float(np.linalg.norm(pred_pos[i, h] - live[i]))
@@ -239,11 +248,11 @@ class TestHoopsRimParity(unittest.TestCase):
         finally:
             env.close()
 
-        # Verify net-ramp and Blue-rim predictions directly against RocketSim
         rs_arena = make_rocketsim_hoops_arena()
         rs_failures: list[str] = []
-        for i in range(5):
-            name, p0, v0 = shots[i]
+        for i, (name, p0, v0, check_rs) in enumerate(shots):
+            if not check_rs:
+                continue
             rs_traj, rs_sc = _run_rs(rs_arena, p0, v0, max(ticks))
             if rs_sc:
                 continue

@@ -265,7 +265,7 @@ CARL_D CARL_FI void ballOnlyTick(
     }
 }
 
-constexpr int MAX_HOOPS_PRED_CONTACTS = 18;
+constexpr int MAX_HOOPS_PRED_CONTACTS = 22;
 
 CARL_D CARL_NI void ballOnlyTickHoopsRimMesh(
     const Vec3& pos,

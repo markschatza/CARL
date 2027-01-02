@@ -716,21 +716,9 @@ CARL_D CARL_FI int gatherBallArenaContacts(
                     continue;
 
                 const int key = current * 10000 + arena->nativeOrder[triIdx];
-                if (nHits < MAX_HIT_TRIS)
+                if (nHits < MAX_HIT_TRIS || key < hitKeys[MAX_HIT_TRIS - 1])
                 {
-                    int pos = nHits++;
-                    while (pos > 0 && hitKeys[pos - 1] > key)
-                    {
-                        hitKeys[pos] = hitKeys[pos - 1];
-                        hitTris[pos] = hitTris[pos - 1];
-                        pos--;
-                    }
-                    hitKeys[pos] = key;
-                    hitTris[pos] = triIdx;
-                }
-                else if (key < hitKeys[MAX_HIT_TRIS - 1])
-                {
-                    int pos = MAX_HIT_TRIS - 1;
+                    int pos = (nHits < MAX_HIT_TRIS) ? nHits++ : (MAX_HIT_TRIS - 1);
                     while (pos > 0 && hitKeys[pos - 1] > key)
                     {
                         hitKeys[pos] = hitKeys[pos - 1];

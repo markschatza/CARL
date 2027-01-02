@@ -265,15 +265,7 @@ CARL_D CARL_FI void ballOnlyTick(
     }
 }
 
-constexpr int MAX_HOOPS_PRED_CONTACTS = 14;
-
-CARL_D CARL_FI bool hoopsBallNearRim(const Vec3& pos)
-{
-    const float ax = fabsf(pos.x);
-    const float ay = fabsf(pos.y);
-    // Rims & nets (mesh_0..3): |x| <= 1019 + 98.4 && |y| >= 1989 - 98.4 && z <= 398 + 98.4
-    return false; // test pure analytic speed
-}
+constexpr int MAX_HOOPS_PRED_CONTACTS = 18;
 
 CARL_D CARL_NI void ballOnlyTickHoopsRimMesh(
     const Vec3& pos,
@@ -284,8 +276,8 @@ CARL_D CARL_NI void ballOnlyTickHoopsRimMesh(
     Vec3& ang,
     ArenaMesh* __restrict__ arena)
 {
-    BallArenaContact contacts[8];
-    const int count = gatherBallArenaContacts(contacts, pos, arena, 8);
+    BallArenaContact contacts[MAX_HOOPS_PRED_CONTACTS];
+    const int count = gatherBallArenaContacts(contacts, pos, arena, MAX_HOOPS_PRED_CONTACTS);
     if (count == 0)
     {
         velBT = preSolveBT;
@@ -299,7 +291,7 @@ CARL_D CARL_NI void ballOnlyTickHoopsRimMesh(
             pos, preSolveVel, velNoExt, ang,
             Vec3::zero(), Vec3::zero(), Vec3::zero(), Vec3::zero()
         };
-        solveBallArenaContacts<8>(body, contacts, count, false, HOOPS_BALL_INV_INERTIA);
+        solveBallArenaContacts<MAX_HOOPS_PRED_CONTACTS>(body, contacts, count, false, HOOPS_BALL_INV_INERTIA);
         velBT = (body.vel - preSolveVel).lenSq() == 0.f ? preSolveBT : body.vel * .02f;
         posBT = posBT + (body.pushVel * .02f) * PHYS_DT + velBT * PHYS_DT;
         ang = body.ang;
@@ -376,18 +368,24 @@ CARL_D CARL_FI void ballOnlyTickHoops(
     const Vec3 dampedBT = velBT * dragFactor;
     const Vec3 preSolveBT = dampedBT + (WORLD_GRAVITY * .02f) * PHYS_DT;
 
-    const float ax = fabsf(pos.x);
-    const float ay = fabsf(pos.y);
-    const bool nearRim = ax < 1125.f && ay > 1885.f && pos.z < 505.f;
-    if (!nearRim && ax < 2600.f && ay < 3220.f
-        && (ax + ay) < 5000.f && pos.z > 105.f && pos.z < 1715.f)
+    if (hoopsBallNearRim(pos))
     {
-        velBT = preSolveBT;
-        posBT = posBT + velBT * PHYS_DT;
+        ballOnlyTickHoopsRimMesh(pos, dampedBT, preSolveBT, posBT, velBT, ang, arena);
     }
     else
     {
-        ballOnlyTickHoopsAnalyticContact(pos, dampedBT, preSolveBT, posBT, velBT, ang);
+        const float ax = fabsf(pos.x);
+        const float ay = fabsf(pos.y);
+        if (ax < 2600.f && ay < 3220.f
+            && (ax + ay) < 5000.f && pos.z > 105.f && pos.z < 1715.f)
+        {
+            velBT = preSolveBT;
+            posBT = posBT + velBT * PHYS_DT;
+        }
+        else
+        {
+            ballOnlyTickHoopsAnalyticContact(pos, dampedBT, preSolveBT, posBT, velBT, ang);
+        }
     }
 
     const float maxVelBT = BALL_MAX_SPEED * .02f;

@@ -180,10 +180,14 @@ CARL_D CARL_FI Vec3 solveBallArenaImpl(
         if (state->isHoops())
         {
             const Vec3 p = state->ball.pos[ballIdx];
+            if (hoopsBallNearRim(p))
+            {
+                return solveBallArenaNativeSlow(
+                    state, arena, ballIdx, preSolveVel, velNoExt, sleeping, events, outCount);
+            }
             const float ax = fabsf(p.x);
             const float ay = fabsf(p.y);
-            const bool nearRim = ax < 1130.f && ay > 1880.f && p.z < 510.f;
-            if (!nearRim && ax < 2600.f && ay < 3220.f
+            if (ax < 2600.f && ay < 3220.f
                 && (ax + ay) < 5000.f && p.z > 105.f && p.z < 1715.f)
             {
                 if (events.enabled()) events.ballSurface(ballIdx, 0);
@@ -319,7 +323,7 @@ CARL_D CARL_NI Vec3 solveCoupledBallContacts(
     {
         if constexpr (NativeMetadata)
         {
-            if (state->isHoops())
+            if (state->isHoops() && !hoopsBallNearRim(ballPos))
             {
                 BallArenaContact tmp[6];
                 const int n = gatherAnalyticHoopsContacts(tmp, ballPos);

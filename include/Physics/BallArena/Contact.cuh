@@ -663,7 +663,7 @@ CARL_D CARL_FI int gatherBallArenaContacts(
 
     if (arena->hasNativeMetadata)
     {
-        constexpr int MAX_HIT_TRIS = 64;
+        constexpr int MAX_HIT_TRIS = 128;
         int hitTris[MAX_HIT_TRIS];
         int hitKeys[MAX_HIT_TRIS];
         int nHits = 0;
@@ -716,9 +716,9 @@ CARL_D CARL_FI int gatherBallArenaContacts(
                     continue;
 
                 const int key = current * 10000 + arena->nativeOrder[triIdx];
-                if (nHits < MAX_HIT_TRIS)
+                if (nHits < MAX_HIT_TRIS || key < hitKeys[MAX_HIT_TRIS - 1])
                 {
-                    int pos = nHits++;
+                    int pos = (nHits < MAX_HIT_TRIS) ? nHits++ : (MAX_HIT_TRIS - 1);
                     while (pos > 0 && hitKeys[pos - 1] > key)
                     {
                         hitKeys[pos] = hitKeys[pos - 1];
@@ -824,6 +824,13 @@ CARL_D CARL_FI int gatherBallArenaContacts(
 }
 
 
+// Exact Dunk House rims & nets (mesh_0..3): |x| <= 1019 + 98.4, |y| >= 1989 - 98.4, z <= 398 + 98.4.
+CARL_D CARL_FI bool hoopsBallNearRim(const Vec3& pos)
+{
+    return fabsf(pos.x) < 1130.f && fabsf(pos.y) > 1880.f && pos.z < 510.f;
+}
+
+
 CARL_D CARL_FI int gatherAnalyticHoopsContacts(
     BallArenaContact* contacts,
     const Vec3& center)
@@ -838,15 +845,15 @@ CARL_D CARL_FI int gatherAnalyticHoopsContacts(
 
     const float distSide = HOOPS_SIDE_WALL - ax;
     const float distBack = HOOPS_BACK_WALL - ay;
-    const float distCorner = (5500.f - (ax + ay)) * SQRT_1_2;
+    const float distCorner = (5782.3535f - (ax + ay)) * SQRT_1_2;
 
     float wallDist = distSide;
     Vec3 wn = { -sx, 0.f, 0.f };
     if (distBack < wallDist) { wallDist = distBack; wn = { 0.f, -sy, 0.f }; }
     if (distCorner < wallDist) { wallDist = distCorner; wn = { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }; }
 
-    constexpr float R_FLOOR = 256.f;
-    constexpr float R_CEIL = 256.f;
+    constexpr float R_FLOOR = 192.f;
+    constexpr float R_CEIL = 192.f;
     auto push = [&](const Vec3& n, float depth) {
         if (depth > -cb && count < 6) {
             contacts[count++] = { center - n * (r - depth), n * -r, n, depth };
@@ -876,40 +883,6 @@ CARL_D CARL_FI int gatherAnalyticHoopsContacts(
         push({ -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }, r - distCorner);
     }
 
-    // Analytic Hoops rim torus + net wall (matches Dunk House rim/net at y=+-3078, z=365)
-    if (ax < 1125.f && ay > 1885.f && center.z < 505.f)
-    {
-        const float rimCy = sy * (HOOPS_GOAL_SCORE_CENTER_Y / HOOPS_GOAL_SCORE_Y_SCALE);
-        const float dx = center.x;
-        const float dy = (center.y - rimCy) * HOOPS_GOAL_SCORE_Y_SCALE;
-        const float rad = sqrtf(dx * dx + dy * dy);
-        constexpr float RIM_R = 755.f;
-        constexpr float RIM_Z = 365.f;
-        constexpr float RIM_TUBE = 30.f;
-        if (rad > 1e-4f)
-        {
-            const float invR = 1.f / rad;
-            const float dr = rad - RIM_R;
-            const float dz = center.z - RIM_Z;
-            const float tubeDist = sqrtf(dr * dr + dz * dz);
-            if (tubeDist > 1e-4f && tubeDist < (r + RIM_TUBE + cb))
-            {
-                const float invT = 1.f / tubeDist;
-                const float nr = dr * invT;
-                const float nz = dz * invT;
-                Vec3 n = { nr * dx * invR, nr * dy * invR * HOOPS_GOAL_SCORE_Y_SCALE, nz };
-                const float nl = n.lenSq();
-                if (nl > 1e-8f) push(n * rsqrtf(nl), (r + RIM_TUBE) - tubeDist);
-            }
-            // Net wall below rim (z < 354, exterior and interior hoop cylinder)
-            if (center.z < 354.f && fabsf(dr) < (r + RIM_TUBE + cb))
-            {
-                const float sideSign = dr >= 0.f ? 1.f : -1.f;
-                Vec3 n = { sideSign * dx * invR, sideSign * dy * invR * HOOPS_GOAL_SCORE_Y_SCALE, 0.f };
-                const float nl = n.lenSq();
-                if (nl > 1e-8f) push(n * rsqrtf(nl), (r + RIM_TUBE) - fabsf(dr));
-            }
-        }
-    }
+    // Near-rim/net contacts are routed through the exact Dunk House triangle mesh via hoopsBallNearRim().
     return count;
 }

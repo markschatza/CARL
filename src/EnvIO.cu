@@ -797,8 +797,8 @@ void EnvIO::packBallPredHoopsCached(
         nSim, maxOffsetSlot, advanceSlots, activeMask);
     CUDA_CHECK(cudaGetLastError());
 
-    const int refillBlock = 32;
-    const int refillGrid = (nSim + refillBlock - 1) / refillBlock;
+    const int refillBlock = HOOPS_BP_REFILL_BLOCK;
+    const int refillGrid = nSim;
     hoopsBallPredRefillCacheKernel<<<refillGrid, refillBlock, 0, stream>>>(
         d_state, d_arena,
         d_hoopsCachePosBT, d_hoopsCacheVelBT, d_hoopsCacheAng, d_hoopsCacheLaunch,

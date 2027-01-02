@@ -201,12 +201,12 @@ CARL_D CARL_FI void clampBallArenaVelocity(BallArenaSolverBody& body)
     }
 }
 
-template <int MaxContacts = MAX_BALL_ARENA_CONTACTS>
-CARL_D CARL_FI void solveBallArenaContacts(
+CARL_D CARL_FI void solveBallArenaContactsWithScratch(
     BallArenaSolverBody& body,
     const BallArenaContact* contacts,
     int count,
     bool ballWasHit,
+    BallArenaSolverRow* splitRows,
     float ballInvInertia = BALL_INV_INERTIA)
 {
     if (count == 0) return;
@@ -234,7 +234,6 @@ CARL_D CARL_FI void solveBallArenaContacts(
         return;
     }
 
-    BallArenaSolverRow splitRows[MaxContacts];
     Vec3 totalNormal = Vec3::zero();
     float totalRadius = 0.f;
 
@@ -285,4 +284,24 @@ CARL_D CARL_FI void solveBallArenaContacts(
     body.ang = body.ang + body.deltaAng;
 
     clampBallArenaVelocity(body);
+}
+
+template <int MaxContacts = MAX_BALL_ARENA_CONTACTS>
+CARL_D CARL_FI void solveBallArenaContacts(
+    BallArenaSolverBody& body,
+    const BallArenaContact* contacts,
+    int count,
+    bool ballWasHit,
+    float ballInvInertia = BALL_INV_INERTIA)
+{
+    if (count == 0) return;
+
+    if (count == 1)
+    {
+        solveBallArenaContactsWithScratch(body, contacts, count, ballWasHit, nullptr, ballInvInertia);
+        return;
+    }
+
+    BallArenaSolverRow splitRows[MaxContacts];
+    solveBallArenaContactsWithScratch(body, contacts, count, ballWasHit, splitRows, ballInvInertia);
 }

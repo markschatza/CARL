@@ -294,9 +294,7 @@ CARL_D CARL_FI void solveBallArenaContacts(
     bool ballWasHit,
     float ballInvInertia = BALL_INV_INERTIA)
 {
-    if (count == 0) return;
-
-    if (count == 1)
+    if (count <= 1)
     {
         solveBallArenaContactsWithScratch(body, contacts, count, ballWasHit, nullptr, ballInvInertia);
         return;

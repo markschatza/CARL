@@ -632,6 +632,7 @@ __global__ void hoopsBallPredCheckCacheKernel(
 }
 
 constexpr int HOOPS_BP_REFILL_BLOCK = 32;
+static_assert(HOOPS_BP_REFILL_BLOCK == 32, "32-bit hit mask requires a 32-thread block");
 
 __global__ void hoopsBallPredRefillCacheKernel(
     const GameState* __restrict__ state,
@@ -657,6 +658,7 @@ __global__ void hoopsBallPredRefillCacheKernel(
     __shared__ BallArenaSolverRow s_splitRows[MAX_HOOPS_PRED_CONTACTS];
     __shared__ BallArenaContact s_laneHit[HOOPS_BP_REFILL_BLOCK];
     __shared__ int s_laneTri[HOOPS_BP_REFILL_BLOCK];
+    __shared__ int s_laneMesh[HOOPS_BP_REFILL_BLOCK];
     __shared__ uint32_t s_hitMask;
     __shared__ Vec3 s_meshPos;
     __shared__ int s_start;
@@ -670,7 +672,9 @@ __global__ void hoopsBallPredRefillCacheKernel(
     const float maxAngSq = BALL_MAX_ANG_SPEED * BALL_MAX_ANG_SPEED;
 
     int simIdx = 0;
-    Vec3 pBT, vBT, a;
+    Vec3 pBT = Vec3::zero();
+    Vec3 vBT = Vec3::zero();
+    Vec3 a = Vec3::zero();
     int hoopsLaunchTicks = 0;
     int slotIdx = 1;
     int subTick = 0;
@@ -682,6 +686,19 @@ __global__ void hoopsBallPredRefillCacheKernel(
     Vec3 dampedBT = Vec3::zero();
     Vec3 preSolveBT = Vec3::zero();
     Vec3 pendingPos = Vec3::zero();
+
+    auto writeCacheSlot = [&]()
+    {
+        const size_t slot = static_cast<size_t>(slotIdx) * stride + simIdx;
+        cachePosBT[slot] = pBT;
+        cacheVelBT[slot] = vBT;
+        if (slotIdx <= maxOffsetSlot)
+        {
+            cacheAng[slot] = a;
+            cacheLaunch[slot] = clampLaunchTicksByte(hoopsLaunchTicks);
+        }
+        slotIdx++;
+    };
 
     if (tid == 0)
     {
@@ -698,15 +715,7 @@ __global__ void hoopsBallPredRefillCacheKernel(
         subTick++;
         if (subTick == cacheStride)
         {
-            const size_t slot = static_cast<size_t>(slotIdx) * stride + simIdx;
-            cachePosBT[slot] = pBT;
-            cacheVelBT[slot] = vBT;
-            if (slotIdx <= maxOffsetSlot)
-            {
-                cacheAng[slot] = a;
-                cacheLaunch[slot] = clampLaunchTicksByte(hoopsLaunchTicks);
-            }
-            slotIdx++;
+            writeCacheSlot();
             subTick = 0;
         }
     };
@@ -761,15 +770,7 @@ __global__ void hoopsBallPredRefillCacheKernel(
                 if (subTick == 0 && vBT.lenSq() == 0.f && a.lenSq() == 0.f
                     && (pBT.x != 0.f || pBT.y != 0.f))
                 {
-                    const size_t slot = static_cast<size_t>(slotIdx) * stride + simIdx;
-                    cachePosBT[slot] = pBT;
-                    cacheVelBT[slot] = vBT;
-                    if (slotIdx <= maxOffsetSlot)
-                    {
-                        cacheAng[slot] = a;
-                        cacheLaunch[slot] = clampLaunchTicksByte(hoopsLaunchTicks);
-                    }
-                    slotIdx++;
+                    writeCacheSlot();
                     continue;
                 }
 
@@ -891,12 +892,17 @@ __global__ void hoopsBallPredRefillCacheKernel(
             if (cursor < stop)
             {
                 const int triIdx = __ldg(&arena->ballTriIdx[cursor]);
-                BallArenaContact c;
-                if (makeBallArenaContact(c, meshPos, triIdx, arena))
+                const int current = __ldg(&arena->nativeMesh[triIdx]);
+                if (current >= 0)
                 {
-                    s_laneHit[tid] = c;
-                    s_laneTri[tid] = triIdx;
-                    atomicOr(&s_hitMask, 1u << tid);
+                    BallArenaContact c;
+                    if (makeBallArenaContact(c, meshPos, triIdx, arena))
+                    {
+                        s_laneHit[tid] = c;
+                        s_laneTri[tid] = triIdx;
+                        s_laneMesh[tid] = current;
+                        atomicOr(&s_hitMask, 1u << tid);
+                    }
                 }
             }
             __syncthreads();
@@ -909,8 +915,7 @@ __global__ void hoopsBallPredRefillCacheKernel(
                     const int lane = __ffs(static_cast<int>(mask)) - 1;
                     mask &= (mask - 1u);
                     const int triIdx = s_laneTri[lane];
-                    const int current = __ldg(&arena->nativeMesh[triIdx]);
-                    if (current < 0) continue;
+                    const int current = s_laneMesh[lane];
 
                     BallArenaContact contact = s_laneHit[lane];
                     if (current != mesh)

@@ -26,7 +26,7 @@ CARL_D CARL_FI Vec3 ballCarExtraVelocity(
     const Vec3& carVel,
     const Quat& carRot,
     const Vec3& preSolveBallVel,
-    float zScale = BALL_CAR_EXTRA_IMPULSE_Z_SCALE)
+    float zScale)
 {
     const Vec3 relativeVelocity = preSolveBallVel - carVel;
     const float relativeSpeed = sqrtf(relativeVelocity.lenSq());

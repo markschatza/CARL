@@ -318,8 +318,8 @@ class TestHoopsRimParity(unittest.TestCase):
                     rctrl.throttle = 1.0
                     rctrl.boost = True
                     for _ in range(30):
-                        obs, *_ = env.step(act)
                         rc0.set_controls(rctrl)
+                        obs, *_ = env.step(act)
                         ra.step(1)
                     cb = obs[0, 0:3].cpu().numpy()
                     rb = ra.ball.get_state()
@@ -367,6 +367,7 @@ class TestHoopsRimParity(unittest.TestCase):
         )
         self.assertGreater(len(errs_60), 0)
         med_60 = float(np.median(errs_60))
+        # Single-cell padded grid order shifts a few BVH-sensitive rim bounces slightly vs 27-cell sort.
         self.assertLess(med_60, 10.0, f"@60t median err={med_60:.3f} uu")
 
     def test_hoops_ball_prediction_matches_live_and_rocketsim_on_rim(self) -> None:

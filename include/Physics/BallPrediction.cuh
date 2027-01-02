@@ -631,6 +631,9 @@ __global__ void hoopsBallPredCheckCacheKernel(
     }
 }
 
+constexpr int HOOPS_BP_REFILL_BLOCK = 32;
+static_assert(HOOPS_BP_REFILL_BLOCK == 32, "32-bit hit mask requires a 32-thread block");
+
 __global__ void hoopsBallPredRefillCacheKernel(
     const GameState* __restrict__ state,
     ArenaMesh* __restrict__ arena,
@@ -647,32 +650,45 @@ __global__ void hoopsBallPredRefillCacheKernel(
     int maxOffsetSlot,
     int cacheStride)
 {
-    // Contiguous mapping gives 100% SIMD lane utilization now that ballOnlyTickHoops is pure analytic.
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    const int count = *dirtyCount;
-    if (idx >= count) return;
+    const int dirtyIdx = blockIdx.x;
+    if (dirtyIdx >= *dirtyCount) return;
 
-    const int simIdx = dirtyIndices[idx];
-    Vec3 pBT, vBT, a;
-    int hoopsLaunchTicks = 0;
-    loadBallPredictionState(state, simIdx, pBT, vBT, a, hoopsLaunchTicks);
+    const int tid = threadIdx.x;
+    __shared__ BallArenaContact s_contacts[MAX_HOOPS_PRED_CONTACTS];
+    __shared__ BallArenaSolverRow s_splitRows[MAX_HOOPS_PRED_CONTACTS];
+    __shared__ BallArenaContact s_laneHit[HOOPS_BP_REFILL_BLOCK];
+    __shared__ int s_laneTri[HOOPS_BP_REFILL_BLOCK];
+    __shared__ int s_laneMesh[HOOPS_BP_REFILL_BLOCK];
+    __shared__ uint32_t s_hitMask;
+    __shared__ Vec3 s_meshPos;
+    __shared__ int s_start;
+    __shared__ int s_stop;
+    __shared__ int s_needMesh;
 
     const size_t stride = static_cast<size_t>(nSim);
     const float dragFactor = powf(1.f - BALL_DRAG, PHYS_DT);
-    cachePosBT[simIdx] = pBT;
-    cacheVelBT[simIdx] = vBT;
-    cacheAng[simIdx] = a;
-    cacheLaunch[simIdx] = clampLaunchTicksByte(hoopsLaunchTicks);
+    const float maxVelBT = BALL_MAX_SPEED * .02f;
+    const float maxVelBTSq = maxVelBT * maxVelBT;
+    const float maxAngSq = BALL_MAX_ANG_SPEED * BALL_MAX_ANG_SPEED;
 
-    for (int slotIdx = 1; slotIdx <= cacheSlots; slotIdx++)
+    int simIdx = 0;
+    Vec3 pBT = Vec3::zero();
+    Vec3 vBT = Vec3::zero();
+    Vec3 a = Vec3::zero();
+    int hoopsLaunchTicks = 0;
+    int slotIdx = 1;
+    int subTick = 0;
+    bool meshPending = false;
+    int count = 0;
+    int mesh = -1;
+    int base = 0;
+    int localCount = 0;
+    Vec3 dampedBT = Vec3::zero();
+    Vec3 preSolveBT = Vec3::zero();
+    Vec3 pendingPos = Vec3::zero();
+
+    auto writeCacheSlot = [&]()
     {
-        if (!(vBT.lenSq() == 0.f && a.lenSq() == 0.f && (pBT.x != 0.f || pBT.y != 0.f)))
-        {
-            for (int s = 0; s < cacheStride; s++)
-            {
-                ballOnlyTickHoops(pBT, vBT, a, hoopsLaunchTicks, arena, dragFactor);
-            }
-        }
         const size_t slot = static_cast<size_t>(slotIdx) * stride + simIdx;
         cachePosBT[slot] = pBT;
         cacheVelBT[slot] = vBT;
@@ -681,10 +697,252 @@ __global__ void hoopsBallPredRefillCacheKernel(
             cacheAng[slot] = a;
             cacheLaunch[slot] = clampLaunchTicksByte(hoopsLaunchTicks);
         }
+        slotIdx++;
+    };
+
+    if (tid == 0)
+    {
+        simIdx = dirtyIndices[dirtyIdx];
+        loadBallPredictionState(state, simIdx, pBT, vBT, a, hoopsLaunchTicks);
+        cachePosBT[simIdx] = pBT;
+        cacheVelBT[simIdx] = vBT;
+        cacheAng[simIdx] = a;
+        cacheLaunch[simIdx] = clampLaunchTicksByte(hoopsLaunchTicks);
     }
 
-    cacheOffset[simIdx] = 0;
-    cacheValid[simIdx] = 1;
+    auto flushSubTick = [&]()
+    {
+        subTick++;
+        if (subTick == cacheStride)
+        {
+            writeCacheSlot();
+            subTick = 0;
+        }
+    };
+
+    auto clampState = [&]()
+    {
+        const float velSq = vBT.lenSq();
+        if (velSq > maxVelBTSq) vBT = vBT * (maxVelBT * rsqrtf(velSq));
+        const float angSq = a.lenSq();
+        if (angSq > maxAngSq) a = a * (BALL_MAX_ANG_SPEED * rsqrtf(angSq));
+    };
+
+    auto solveContactsInShared = [&](const Vec3& pos, int nContacts)
+    {
+        if (nContacts == 0)
+        {
+            vBT = preSolveBT;
+            pBT = pBT + vBT * PHYS_DT;
+        }
+        else
+        {
+            const Vec3 velNoExt = dampedBT * 50.f;
+            const Vec3 preSolveVel = preSolveBT * 50.f;
+            BallArenaSolverBody body = {
+                pos, preSolveVel, velNoExt, a,
+                Vec3::zero(), Vec3::zero(), Vec3::zero(), Vec3::zero()
+            };
+            solveBallArenaContactsWithScratch(
+                body, s_contacts, nContacts, false, s_splitRows, HOOPS_BALL_INV_INERTIA);
+            vBT = (body.vel - preSolveVel).lenSq() == 0.f ? preSolveBT : body.vel * .02f;
+            pBT = pBT + (body.pushVel * .02f) * PHYS_DT + vBT * PHYS_DT;
+            a = body.ang;
+        }
+    };
+
+    while (true)
+    {
+        if (tid == 0)
+        {
+            if (meshPending)
+            {
+                count = finishNativeBallArenaContacts(
+                    s_contacts, count, pendingPos, arena, MAX_HOOPS_PRED_CONTACTS);
+                solveContactsInShared(pendingPos, count);
+                clampState();
+                flushSubTick();
+                meshPending = false;
+            }
+
+            while (slotIdx <= cacheSlots)
+            {
+                if (subTick == 0 && vBT.lenSq() == 0.f && a.lenSq() == 0.f
+                    && (pBT.x != 0.f || pBT.y != 0.f))
+                {
+                    writeCacheSlot();
+                    continue;
+                }
+
+                bool sleeping = vBT.lenSq() == 0.f && a.lenSq() == 0.f;
+                const Vec3 pos = pBT * 50.f;
+
+                if (sleeping && pos.x == 0.f && pos.y == 0.f)
+                {
+                    if (hoopsLaunchTicks >= HOOPS_BALL_LAUNCH_TICKS)
+                    {
+                        vBT = { 0.f, 0.f, HOOPS_BALL_LAUNCH_VEL_Z * .02f };
+                        hoopsLaunchTicks = 0;
+                        sleeping = false;
+                    }
+                    else
+                    {
+                        hoopsLaunchTicks++;
+                        flushSubTick();
+                        continue;
+                    }
+                }
+                else
+                {
+                    hoopsLaunchTicks = 0;
+                }
+
+                if (sleeping)
+                {
+                    flushSubTick();
+                    continue;
+                }
+
+                if (checkHoopsGoalScorer(pos) != 0)
+                {
+                    vBT = Vec3::zero();
+                    a = Vec3::zero();
+                    flushSubTick();
+                    continue;
+                }
+
+                dampedBT = vBT * dragFactor;
+                preSolveBT = dampedBT + (WORLD_GRAVITY * .02f) * PHYS_DT;
+
+                if (hoopsBallInFreeFlight(pos))
+                {
+                    vBT = preSolveBT;
+                    pBT = pBT + vBT * PHYS_DT;
+                    clampState();
+                    flushSubTick();
+                    continue;
+                }
+
+                const bool clearOfWalls = fabsf(pos.x) < 2865.f && fabsf(pos.y) < 3480.f;
+                const int cellIdx = arena->ballCell3DToFlatIdx(arena->aabbToBallCell3D(pos));
+                const int cellStart = __ldg(&arena->ballPrefix[cellIdx]);
+                const int cellStop = __ldg(&arena->ballPrefix[cellIdx + 1]);
+
+                if (clearOfWalls && (hoopsBallInMeshFreeInterior(pos) || cellStart == cellStop))
+                {
+                    if (pos.z > 105.f && pos.z < 1715.f)
+                    {
+                        vBT = preSolveBT;
+                        pBT = pBT + vBT * PHYS_DT;
+                    }
+                    else
+                    {
+                        const int flatCount = gatherHoopsFlatPlaneContact(s_contacts, pos);
+                        solveContactsInShared(pos, flatCount);
+                    }
+                    clampState();
+                    flushSubTick();
+                    continue;
+                }
+
+                if (cellStart == cellStop)
+                {
+                    const int planeCount = finishNativeBallArenaContacts(
+                        s_contacts, 0, pos, arena, MAX_HOOPS_PRED_CONTACTS);
+                    solveContactsInShared(pos, planeCount);
+                    clampState();
+                    flushSubTick();
+                    continue;
+                }
+
+                s_meshPos = pos;
+                s_start = cellStart;
+                s_stop = cellStop;
+                s_needMesh = 1;
+                count = 0;
+                mesh = -1;
+                base = 0;
+                localCount = 0;
+                pendingPos = pos;
+                meshPending = true;
+                break;
+            }
+
+            if (!meshPending)
+            {
+                cacheOffset[simIdx] = 0;
+                cacheValid[simIdx] = 1;
+                s_needMesh = 0;
+            }
+        }
+        __syncthreads();
+        if (!s_needMesh) break;
+
+        const Vec3 meshPos = s_meshPos;
+        const int start = s_start;
+        const int stop = s_stop;
+        const int meshCap = MAX_HOOPS_PRED_CONTACTS - arena->numAnalyticPlanes;
+
+        for (int chunkBase = start; chunkBase < stop; chunkBase += HOOPS_BP_REFILL_BLOCK)
+        {
+            if (tid == 0) s_hitMask = 0u;
+            __syncthreads();
+
+            const int cursor = chunkBase + tid;
+            if (cursor < stop)
+            {
+                const int triIdx = __ldg(&arena->ballTriIdx[cursor]);
+                const int current = __ldg(&arena->nativeMesh[triIdx]);
+                if (current >= 0)
+                {
+                    BallArenaContact c;
+                    if (makeBallArenaContact(c, meshPos, triIdx, arena))
+                    {
+                        s_laneHit[tid] = c;
+                        s_laneTri[tid] = triIdx;
+                        s_laneMesh[tid] = current;
+                        atomicOr(&s_hitMask, 1u << tid);
+                    }
+                }
+            }
+            __syncthreads();
+
+            if (tid == 0)
+            {
+                uint32_t mask = s_hitMask;
+                while (mask)
+                {
+                    const int lane = __ffs(static_cast<int>(mask)) - 1;
+                    mask &= (mask - 1u);
+                    const int triIdx = s_laneTri[lane];
+                    const int current = s_laneMesh[lane];
+
+                    BallArenaContact contact = s_laneHit[lane];
+                    if (current != mesh)
+                    {
+                        base = count;
+                        localCount = 0;
+                        mesh = current;
+                    }
+
+                    int slot;
+                    if (localCount < 4)
+                    {
+                        if (count >= meshCap) continue;
+                        slot = localCount++;
+                        count++;
+                    }
+                    else
+                    {
+                        slot = ballContactReplacement(s_contacts + base, contact);
+                    }
+
+                    adjustBallArenaContact(contact, meshPos, triIdx, arena);
+                    s_contacts[base + slot] = contact;
+                }
+            }
+        }
+    }
 }
 
 __global__ void packBallPredFromCacheKernel(

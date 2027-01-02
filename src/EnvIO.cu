@@ -619,6 +619,7 @@ EnvIO::~EnvIO()
     CUDA_CHECK(cudaFree(d_transitionState));
     CUDA_CHECK(cudaFree(d_actions));
     CUDA_CHECK(cudaFree(d_continuousActions));
+    CUDA_CHECK(cudaFree(d_substepActions));
     CUDA_CHECK(cudaFree(d_rewards));
     CUDA_CHECK(cudaFree(d_dones));
     CUDA_CHECK(cudaFree(d_scoreDifference));
@@ -1063,6 +1064,25 @@ void EnvIO::setContinuousActions(const float* src)
 {
     CUDA_CHECK(cudaMemcpyAsync(d_continuousActions, src,
         nSim * actDim * sizeof(float),
+        cudaMemcpyDeviceToDevice, stream));
+}
+
+void EnvIO::setContinuousSubstepActions(const float* src, int nSegs)
+{
+    static_assert(sizeof(ContinuousControls) == ACT_PER_CAR * sizeof(float), "ContinuousControls layout");
+    const size_t segFloats = static_cast<size_t>(nSim) * static_cast<size_t>(actDim);
+    if (nSegs > substepActionSegs)
+    {
+        if (d_substepActions)
+        {
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            CUDA_CHECK(cudaFree(d_substepActions));
+        }
+        CUDA_CHECK(cudaMalloc(&d_substepActions, static_cast<size_t>(nSegs) * segFloats * sizeof(float)));
+        substepActionSegs = nSegs;
+    }
+    CUDA_CHECK(cudaMemcpyAsync(d_substepActions, src,
+        static_cast<size_t>(nSegs) * segFloats * sizeof(float),
         cudaMemcpyDeviceToDevice, stream));
 }
 

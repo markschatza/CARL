@@ -65,6 +65,8 @@ private:
 
     DiscreteControls* d_actions = nullptr;
     ContinuousControls* d_continuousActions = nullptr;
+    ContinuousControls* d_substepActions = nullptr;
+    int substepActionSegs = 0;
 
     float*   d_ballPred = nullptr;
     float*   d_transitionBallPred = nullptr;
@@ -199,11 +201,16 @@ public:
     // Copy external actions into internal buffer
     void setActions(const int32_t* src);
     void setContinuousActions(const float* src);
+    void setContinuousSubstepActions(const float* src, int nSegs);
 
     const DiscreteControls* getActions() const { return d_actions; }
     const ContinuousControls* getContinuousActions() const
     {
         return d_continuousActions;
+    }
+    const ContinuousControls* getContinuousSubstepActions(int seg) const
+    {
+        return d_substepActions + static_cast<size_t>(seg) * nSim * nCars;
     }
 
     // Set state from contiguous device buffers

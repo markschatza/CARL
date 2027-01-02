@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 #include "RLEnvironment.cuh"
 #include "EnvIO.cuh"
@@ -188,6 +189,8 @@ class EnvWrapper
     int64_t hitboxShape[2] = { 0, 0 };
     cudaGraphExec_t stepGraphExec = nullptr;
     cudaGraphExec_t continuousStepGraphExec = nullptr;
+    cudaGraphExec_t substepGraphExec = nullptr;
+    std::vector<int> substepGraphSpans;
 
     cudaEvent_t acquireEvent()
     {
@@ -205,7 +208,7 @@ class EnvWrapper
 
     void destroyStepGraphs()
     {
-        if (stepGraphExec || continuousStepGraphExec)
+        if (stepGraphExec || continuousStepGraphExec || substepGraphExec)
         {
             CUDA_CHECK(cudaStreamSynchronize(env.getStream()));
         }
@@ -219,24 +222,16 @@ class EnvWrapper
             CUDA_CHECK(cudaGraphExecDestroy(continuousStepGraphExec));
             continuousStepGraphExec = nullptr;
         }
+        if (substepGraphExec)
+        {
+            CUDA_CHECK(cudaGraphExecDestroy(substepGraphExec));
+            substepGraphExec = nullptr;
+            substepGraphSpans.clear();
+        }
     }
 
-    void runStepBody(bool continuous)
+    void finishStepBody()
     {
-        io.events.clearBuffers();
-
-        for (int tick = 0; tick < frameskip; tick++)
-        {
-            if (continuous)
-            {
-                env.step(io.getContinuousActions(), io.events.tickBuffer(tick));
-            }
-            else
-            {
-                env.step(io.getActions(), io.events.tickBuffer(tick));
-            }
-        }
-
         io.packRewardsDones(env.getDeviceState(), frameskip);
         if (packState) io.packTransitionState(env.getDeviceState(), frameskip);
         io.packTransitionObs(
@@ -264,6 +259,42 @@ class EnvWrapper
         io.packRawMatchState(env.getDeviceState());
         io.packObs(env.getDeviceState());
         if (packState) io.packState(env.getDeviceState());
+    }
+
+    void runStepBody(bool continuous)
+    {
+        io.events.clearBuffers();
+
+        for (int tick = 0; tick < frameskip; tick++)
+        {
+            if (continuous)
+            {
+                env.step(io.getContinuousActions(), io.events.tickBuffer(tick));
+            }
+            else
+            {
+                env.step(io.getActions(), io.events.tickBuffer(tick));
+            }
+        }
+
+        finishStepBody();
+    }
+
+    void runSubstepBody(const std::vector<int>& spans)
+    {
+        io.events.clearBuffers();
+
+        int tick = 0;
+        for (size_t seg = 0; seg < spans.size(); seg++)
+        {
+            const ContinuousControls* segPtr = io.getContinuousSubstepActions(static_cast<int>(seg));
+            for (int k = 0; k < spans[seg]; k++)
+            {
+                env.step(segPtr, io.events.tickBuffer(tick++));
+            }
+        }
+
+        finishStepBody();
     }
 
     void launchStepBody(bool continuous)
@@ -306,6 +337,55 @@ class EnvWrapper
         }
 
         runStepBody(continuous);
+        ballPredFresh = ballPrediction && transitionBallPrediction;
+        if (ballPrediction && !transitionBallPrediction)
+        {
+            pendingBallPredAdvance += frameskip;
+        }
+    }
+
+    void launchSubstepBody(const std::vector<int>& spans)
+    {
+        io.events.waitForConsumers();
+        if (ballPrediction) io.ensureBallPredReady(frameskip);
+
+        if (substepGraphExec && substepGraphSpans != spans)
+        {
+            CUDA_CHECK(cudaStreamSynchronize(env.getStream()));
+            CUDA_CHECK(cudaGraphExecDestroy(substepGraphExec));
+            substepGraphExec = nullptr;
+            substepGraphSpans.clear();
+        }
+
+        if (!substepGraphExec)
+        {
+            cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+            if (cudaStreamIsCapturing(env.getStream(), &status) == cudaSuccess
+                && status == cudaStreamCaptureStatusNone)
+            {
+                const cudaError_t err = cudaStreamBeginCapture(
+                    env.getStream(), cudaStreamCaptureModeRelaxed);
+                if (err == cudaSuccess)
+                {
+                    runSubstepBody(spans);
+                    cudaGraph_t graph = nullptr;
+                    CUDA_CHECK(cudaStreamEndCapture(env.getStream(), &graph));
+                    CUDA_CHECK(cudaGraphInstantiateWithFlags(&substepGraphExec, graph, 0));
+                    CUDA_CHECK(cudaGraphDestroy(graph));
+                    substepGraphSpans = spans;
+                }
+            }
+        }
+
+        if (substepGraphExec)
+        {
+            CUDA_CHECK(cudaGraphLaunch(substepGraphExec, env.getStream()));
+        }
+        else
+        {
+            runSubstepBody(spans);
+        }
+
         ballPredFresh = ballPrediction && transitionBallPrediction;
         if (ballPrediction && !transitionBallPrediction)
         {
@@ -617,6 +697,74 @@ public:
         const DLManagedTensor* actTensor = capsule.get_pointer<DLManagedTensor>();
         io.setContinuousActions(continuousActionData(actTensor));
         launchStepBody(true);
+
+        return tensorToCapsule(io.getObsTensor());
+    }
+
+    py::object stepContinuousSubsteps(py::object actions, const std::vector<int>& spans)
+    {
+        releaseResetInputs();
+
+        if (spans.empty())
+        {
+            throw py::value_error("spans must be non-empty");
+        }
+        int totalTicks = 0;
+        for (int s : spans)
+        {
+            if (s < 1)
+            {
+                throw py::value_error("all span entries must be >= 1");
+            }
+            totalTicks += s;
+        }
+        if (totalTicks != frameskip)
+        {
+            throw py::value_error("sum(spans) must equal frameskip");
+        }
+
+        py::capsule capsule = toCapsule(actions, env.getStream());
+        const DLManagedTensor* actTensor = capsule.get_pointer<DLManagedTensor>();
+        if (!actTensor) throw py::value_error("invalid DLPack tensor");
+        const DLTensor& t = actTensor->dl_tensor;
+        const bool validType = t.dtype.code == kDLFloat
+            && t.dtype.bits == 32 && t.dtype.lanes == 1;
+        if (!validType)
+        {
+            throw py::type_error("substep actions must have dtype float32");
+        }
+        if (t.device.device_type != CARL_DL_DEVICE || t.device.device_id != 0)
+        {
+            throw py::value_error("substep actions must reside on GPU device 0");
+        }
+        const int64_t nSegs = static_cast<int64_t>(spans.size());
+        if (t.ndim != 4
+            || t.shape[0] != nSegs
+            || t.shape[1] != env.getNSim()
+            || t.shape[2] != env.getNCars()
+            || t.shape[3] != ACT_PER_CAR)
+        {
+            throw py::value_error("substep actions must have shape [len(spans), n_sim, n_cars, 7]");
+        }
+        if (t.strides != nullptr)
+        {
+            const int64_t s3 = 1;
+            const int64_t s2 = ACT_PER_CAR;
+            const int64_t s1 = env.getNCars() * ACT_PER_CAR;
+            const int64_t s0 = env.getNSim() * s1;
+            if (t.strides[3] != s3 || t.strides[2] != s2 || t.strides[1] != s1 || t.strides[0] != s0)
+            {
+                throw py::value_error("substep actions must be contiguous");
+            }
+        }
+        const float* ptr = reinterpret_cast<const float*>(
+            static_cast<const char*>(t.data) + t.byte_offset);
+        if (nSegs > 0)
+        {
+            // Ensure buffer reallocation cannot happen mid-capture
+            io.setContinuousSubstepActions(ptr, static_cast<int>(nSegs));
+        }
+        launchSubstepBody(spans);
 
         return tensorToCapsule(io.getObsTensor());
     }
@@ -1536,6 +1684,8 @@ PYBIND11_MODULE(_carl, m)
 
         .def("step",  &EnvWrapper::step, py::arg("actions"))
         .def("step_continuous", &EnvWrapper::stepContinuous, py::arg("actions"))
+        .def("step_continuous_substeps", &EnvWrapper::stepContinuousSubsteps,
+             py::arg("actions"), py::arg("spans"))
         .def("reset", &EnvWrapper::reset)
         .def("reset_selected", &EnvWrapper::resetSelected, py::arg("mask"))
         .def("set_car_hitboxes", &EnvWrapper::setCarHitboxes, py::arg("hitboxes"))

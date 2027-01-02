@@ -6,7 +6,7 @@
 #include "../Physics/SuspensionUtils.cuh"
 
 constexpr int MAX_BALL_ARENA_HITS = 32;
-constexpr int MAX_COUPLED_ARENA = 4;
+constexpr int MAX_COUPLED_ARENA = 12;
 constexpr int MAX_COUPLED_CARS = 4;
 
 struct BroadPhase

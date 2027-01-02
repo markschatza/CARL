@@ -645,132 +645,7 @@ CARL_D CARL_FI int gatherBallArenaContacts(
     ArenaMesh* arena,
     int maxContacts = MAX_BALL_ARENA_CONTACTS)
 {
-    const float radius = arena->ballRadius;
-    const Vec3 extent = Vec3::fill(radius + arena->ballArenaContactBreak);
-    const Int3 cellLo = arena->aabbToBallCell3D(center - extent);
-    const Int3 cellHi = arena->aabbToBallCell3D(center + extent);
-
-    constexpr float diameter = 2.f * (BALL_COLLISION_RADIUS + BALL_ARENA_CONTACT_BREAK);
-    constexpr float hoopsDiameter = 2.f * (HOOPS_BALL_COLLISION_RADIUS + HOOPS_BALL_ARENA_CONTACT_BREAK);
-    static_assert(
-        diameter <= 2.f * CELL_SIZE.x &&
-        diameter <= 2.f * CELL_SIZE.y &&
-        diameter <= 2.f * CELL_SIZE.z);
-    static_assert(
-        hoopsDiameter <= 2.f * HOOPS_BALL_CELL_SIZE.x &&
-        hoopsDiameter <= 2.f * HOOPS_BALL_CELL_SIZE.y &&
-        hoopsDiameter <= 2.f * HOOPS_BALL_CELL_SIZE.z);
-
-    if (arena->hasNativeMetadata)
-    {
-        constexpr int MAX_HIT_TRIS = 128;
-        int hitTris[MAX_HIT_TRIS];
-        int hitKeys[MAX_HIT_TRIS];
-        int nHits = 0;
-
-        const Vec3 centerBT = center * .02f;
-        const float extentBT = (radius + arena->ballArenaContactBreak) * .02f;
-        const Vec3 loBT = centerBT - Vec3::fill(extentBT);
-        const Vec3 hiBT = centerBT + Vec3::fill(extentBT);
-
-        for (int z = cellLo.z; z <= cellHi.z; z++)
-        for (int y = cellLo.y; y <= cellHi.y; y++)
-        for (int x = cellLo.x; x <= cellHi.x; x++)
-        {
-            const int cellIdx = arena->ballCell3DToFlatIdx({ x, y, z });
-            const int cStart = arena->ballPrefix[cellIdx];
-            const int cEnd = arena->ballPrefix[cellIdx + 1];
-
-            for (int idx = cStart; idx < cEnd; idx++)
-            {
-                const int triIdx = arena->ballTriIdx[idx];
-                const Vec3 v0 = arena->nativeV0[triIdx];
-                const Vec3 v1 = arena->nativeV1[triIdx];
-                const Vec3 v2 = arena->nativeV2[triIdx];
-
-                if (fmaxf(v0.x, fmaxf(v1.x, v2.x)) < loBT.x
-                    || fminf(v0.x, fminf(v1.x, v2.x)) > hiBT.x
-                    || fmaxf(v0.y, fmaxf(v1.y, v2.y)) < loBT.y
-                    || fminf(v0.y, fminf(v1.y, v2.y)) > hiBT.y
-                    || fmaxf(v0.z, fmaxf(v1.z, v2.z)) < loBT.z
-                    || fminf(v0.z, fminf(v1.z, v2.z)) > hiBT.z)
-                    continue;
-
-                const int current = arena->nativeMesh[triIdx];
-                if (current < 0) continue;
-
-                bool dup = false;
-                for (int h = 0; h < nHits; h++)
-                {
-                    if (hitTris[h] == triIdx)
-                    {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (dup) continue;
-
-                BallArenaContact tmp;
-                if (!nativeSphereTriangleContact(
-                    tmp, centerBT, { v0, v1, v2 }, radius, arena->ballArenaContactBreak))
-                    continue;
-
-                const int key = current * 10000 + arena->nativeOrder[triIdx];
-                if (nHits < MAX_HIT_TRIS || key < hitKeys[MAX_HIT_TRIS - 1])
-                {
-                    int pos = (nHits < MAX_HIT_TRIS) ? nHits++ : (MAX_HIT_TRIS - 1);
-                    while (pos > 0 && hitKeys[pos - 1] > key)
-                    {
-                        hitKeys[pos] = hitKeys[pos - 1];
-                        hitTris[pos] = hitTris[pos - 1];
-                        pos--;
-                    }
-                    hitKeys[pos] = key;
-                    hitTris[pos] = triIdx;
-                }
-            }
-        }
-
-        int count = 0;
-        int mesh = -1;
-        int base = 0;
-        int localCount = 0;
-        const int meshCap = maxContacts - arena->numAnalyticPlanes;
-
-        for (int h = 0; h < nHits; h++)
-        {
-            const int triIdx = hitTris[h];
-            const int current = arena->nativeMesh[triIdx];
-            BallArenaContact contact;
-            if (!makeBallArenaContact(contact, center, triIdx, arena)) continue;
-
-            if (current != mesh)
-            {
-                base = count;
-                localCount = 0;
-                mesh = current;
-            }
-
-            int slot;
-            if (localCount < 4)
-            {
-                if (count >= meshCap) continue;
-                slot = localCount++;
-                count++;
-            }
-            else
-            {
-                slot = ballContactReplacement(contacts + base, contact);
-            }
-
-            adjustBallArenaContact(contact, center, triIdx, arena);
-            contacts[base + slot] = contact;
-        }
-
-        return finishNativeBallArenaContacts(contacts, count, center, arena, maxContacts);
-    }
-
-    const int cellIdx = arena->cell3DToFlatIdx(arena->aabbToCell3D(center));
+    const int cellIdx = arena->ballCell3DToFlatIdx(arena->aabbToBallCell3D(center));
     const int start = __ldg(&arena->ballPrefix[cellIdx]);
     const int stop = __ldg(&arena->ballPrefix[cellIdx + 1]);
 
@@ -830,59 +705,37 @@ CARL_D CARL_FI bool hoopsBallNearRim(const Vec3& pos)
     return fabsf(pos.x) < 1130.f && fabsf(pos.y) > 1880.f && pos.z < 510.f;
 }
 
+// Strictly clear of all Dunk House meshes (mesh_0..11) by >100 UU:
+//   mesh_4/6 (sidewalls/bevels): |x| >= 2510.2 -> |x| < 2405
+//   mesh_5/7 (backwalls/bevels): |y| >= 3173.9 -> |y| < 3065
+//   mesh_8..11 (corners/fillets): |x|+|y| >= 5125.4 -> |x|+|y| < 5015
+//   mesh_0..3 (rims/nets): excluded via !hoopsBallNearRim(pos)
+CARL_D CARL_FI bool hoopsBallInMeshFreeInterior(const Vec3& pos)
+{
+    const float ax = fabsf(pos.x);
+    const float ay = fabsf(pos.y);
+    return ax < 2405.f && ay < 3065.f && (ax + ay) < 5015.f && !hoopsBallNearRim(pos);
+}
 
-CARL_D CARL_FI int gatherAnalyticHoopsContacts(
+// Exact floor (z=0) or ceiling (z=HOOPS_CEILING) contact inside hoopsBallInMeshFreeInterior().
+CARL_D CARL_FI int gatherHoopsFlatPlaneContact(
     BallArenaContact* contacts,
     const Vec3& center)
 {
-    int count = 0;
     const float r = HOOPS_BALL_COLLISION_RADIUS;
     const float cb = HOOPS_BALL_ARENA_CONTACT_BREAK;
-    const float ax = fabsf(center.x);
-    const float ay = fabsf(center.y);
-    const float sx = center.x >= 0.f ? 1.f : -1.f;
-    const float sy = center.y >= 0.f ? 1.f : -1.f;
-
-    const float distSide = HOOPS_SIDE_WALL - ax;
-    const float distBack = HOOPS_BACK_WALL - ay;
-    const float distCorner = (5782.3535f - (ax + ay)) * SQRT_1_2;
-
-    float wallDist = distSide;
-    Vec3 wn = { -sx, 0.f, 0.f };
-    if (distBack < wallDist) { wallDist = distBack; wn = { 0.f, -sy, 0.f }; }
-    if (distCorner < wallDist) { wallDist = distCorner; wn = { -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }; }
-
-    constexpr float R_FLOOR = 192.f;
-    constexpr float R_CEIL = 192.f;
-    auto push = [&](const Vec3& n, float depth) {
-        if (depth > -cb && count < 6) {
-            contacts[count++] = { center - n * (r - depth), n * -r, n, depth };
-        }
-    };
-
-    if (center.z < R_FLOOR && wallDist < R_FLOOR)
+    const float floorDepth = r - center.z;
+    if (floorDepth > -cb)
     {
-        const float u = R_FLOOR - wallDist;
-        const float v = R_FLOOR - center.z;
-        const float d = sqrtf(u * u + v * v);
-        if (d > 1e-4f) push((wn * u + WORLD_Z * v) * (1.f / d), r - (R_FLOOR - d));
+        contacts[0] = { center - WORLD_Z * (r - floorDepth), WORLD_Z * -r, WORLD_Z, floorDepth };
+        return 1;
     }
-    else if (center.z > (HOOPS_CEILING - R_CEIL) && wallDist < R_CEIL)
+    const float ceilDepth = r - (HOOPS_CEILING - center.z);
+    if (ceilDepth > -cb)
     {
-        const float u = R_CEIL - wallDist;
-        const float v = center.z - (HOOPS_CEILING - R_CEIL);
-        const float d = sqrtf(u * u + v * v);
-        if (d > 1e-4f) push((wn * u - WORLD_Z * v) * (1.f / d), r - (R_CEIL - d));
+        const Vec3 down = { 0.f, 0.f, -1.f };
+        contacts[0] = { center - down * (r - ceilDepth), down * -r, down, ceilDepth };
+        return 1;
     }
-    else
-    {
-        push(WORLD_Z, r - center.z);
-        push({ 0.f, 0.f, -1.f }, r - (HOOPS_CEILING - center.z));
-        push({ -sx, 0.f, 0.f }, r - distSide);
-        push({ 0.f, -sy, 0.f }, r - distBack);
-        push({ -sx * SQRT_1_2, -sy * SQRT_1_2, 0.f }, r - distCorner);
-    }
-
-    // Near-rim/net contacts are routed through the exact Dunk House triangle mesh via hoopsBallNearRim().
-    return count;
+    return 0;
 }

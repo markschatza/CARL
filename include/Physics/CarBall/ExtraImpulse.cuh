@@ -25,7 +25,8 @@ CARL_D CARL_FI Vec3 ballCarExtraVelocity(
     const Vec3& carPos,
     const Vec3& carVel,
     const Quat& carRot,
-    const Vec3& preSolveBallVel)
+    const Vec3& preSolveBallVel,
+    float zScale)
 {
     const Vec3 relativeVelocity = preSolveBallVel - carVel;
     const float relativeSpeed = sqrtf(relativeVelocity.lenSq());
@@ -37,7 +38,7 @@ CARL_D CARL_FI Vec3 ballCarExtraVelocity(
     Vec3 hitDir = {
         relativePosition.x,
         relativePosition.y,
-        relativePosition.z * BALL_CAR_EXTRA_IMPULSE_Z_SCALE
+        relativePosition.z * zScale
     };
     const float dirLenSq = hitDir.lenSq();
     if (dirLenSq <= 1e-12f) return Vec3::zero();
@@ -76,8 +77,14 @@ CARL_D CARL_FI Vec3 applyBallCarExtraImpulse(
     if (tick <= lastTick + 1 && lastTick <= tick) return Vec3::zero();
 
     state->cars.ballHitTick[carIdx] = tick;
+    const Vec3 carUp = carRot.toWorld(WORLD_Z);
+    const float zScale = (state->isHoops()
+        && state->cars.internal[carIdx].isOnGround != 0
+        && carUp.z > HOOPS_GROUND_POP_MIN_UP_Z)
+        ? HOOPS_BALL_CAR_EXTRA_IMPULSE_Z_SCALE
+        : BALL_CAR_EXTRA_IMPULSE_Z_SCALE;
     const Vec3 addedVel = ballCarExtraVelocity(
-        ballPos, carPos, carVel, carRot, preSolveBallVel);
+        ballPos, carPos, carVel, carRot, preSolveBallVel, zScale);
     state->ball.imp[ballIdx] = state->ball.imp[ballIdx] + addedVel;
     
     return addedVel;

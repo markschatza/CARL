@@ -103,7 +103,7 @@ CARL_D CARL_NI Vec3 solveBallArenaNativeSlow(
     return body.pushVel;
 }
 
-CARL_D CARL_NI Vec3 solveBallArenaHoopsAnalytic(
+CARL_D CARL_NI Vec3 solveBallArenaHoopsFlatPlane(
     GameState* state,
     int ballIdx,
     const Vec3& pos,
@@ -113,8 +113,8 @@ CARL_D CARL_NI Vec3 solveBallArenaHoopsAnalytic(
     EventBuffer events,
     int* outCount = nullptr)
 {
-    BallArenaContact contacts[6];
-    const int count = gatherAnalyticHoopsContacts(contacts, pos);
+    BallArenaContact contacts[1];
+    const int count = gatherHoopsFlatPlaneContact(contacts, pos);
     if (outCount) *outCount = count;
 
     if (events.enabled())
@@ -154,7 +154,7 @@ CARL_D CARL_NI Vec3 solveBallArenaHoopsAnalytic(
         ballWasHit |= ballHitOnPreviousTick(hitTick, state->laneTick(ballIdx));
     }
 
-    solveBallArenaContacts<6>(body, contacts, count, ballWasHit, HOOPS_BALL_INV_INERTIA);
+    solveBallArenaContacts<1>(body, contacts, count, ballWasHit, HOOPS_BALL_INV_INERTIA);
 
     state->ball.vel[ballIdx] = body.vel;
     state->ball.ang[ballIdx] = body.ang;
@@ -180,22 +180,19 @@ CARL_D CARL_FI Vec3 solveBallArenaImpl(
         if (state->isHoops())
         {
             const Vec3 p = state->ball.pos[ballIdx];
-            if (hoopsBallNearRim(p))
+            if (hoopsBallInMeshFreeInterior(p))
             {
-                return solveBallArenaNativeSlow(
-                    state, arena, ballIdx, preSolveVel, velNoExt, sleeping, events, outCount);
+                if (p.z > 105.f && p.z < 1715.f)
+                {
+                    if (events.enabled()) events.ballSurface(ballIdx, 0);
+                    if (!sleeping) state->ball.vel[ballIdx] = preSolveVel;
+                    return Vec3::zero();
+                }
+                return solveBallArenaHoopsFlatPlane(
+                    state, ballIdx, p, preSolveVel, velNoExt, sleeping, events, outCount);
             }
-            const float ax = fabsf(p.x);
-            const float ay = fabsf(p.y);
-            if (ax < 2600.f && ay < 3220.f
-                && (ax + ay) < 5000.f && p.z > 105.f && p.z < 1715.f)
-            {
-                if (events.enabled()) events.ballSurface(ballIdx, 0);
-                if (!sleeping) state->ball.vel[ballIdx] = preSolveVel;
-                return Vec3::zero();
-            }
-            return solveBallArenaHoopsAnalytic(
-                state, ballIdx, p, preSolveVel, velNoExt, sleeping, events, outCount);
+            return solveBallArenaNativeSlow(
+                state, arena, ballIdx, preSolveVel, velNoExt, sleeping, events, outCount);
         }
         return solveBallArenaNativeSlow(
             state, arena, ballIdx, preSolveVel, velNoExt, sleeping, events, outCount);
@@ -323,12 +320,9 @@ CARL_D CARL_NI Vec3 solveCoupledBallContacts(
     {
         if constexpr (NativeMetadata)
         {
-            if (state->isHoops() && !hoopsBallNearRim(ballPos))
+            if (state->isHoops() && hoopsBallInMeshFreeInterior(ballPos))
             {
-                BallArenaContact tmp[6];
-                const int n = gatherAnalyticHoopsContacts(tmp, ballPos);
-                aCount = n < MAX_COUPLED_ARENA ? n : MAX_COUPLED_ARENA;
-                for (int i = 0; i < aCount; i++) arenaContacts[i] = tmp[i];
+                aCount = gatherHoopsFlatPlaneContact(arenaContacts, ballPos);
             }
             else
             {
@@ -491,17 +485,19 @@ CARL_D CARL_NI Vec3 solveCoupledBallContacts(
     {
         const int carIdx = carIndices[k];
         const CarHitboxParams hb = state->carHitbox(carIdx);
-        const Vec3 carPos = state->cars.pos[carIdx] + cPushVel[k] * PHYS_DT;
+        const Vec3 origCarPos = state->cars.pos[carIdx];
+        const Quat origCarRot = state->cars.rot[carIdx];
+        const Vec3 carPos = origCarPos + cPushVel[k] * PHYS_DT;
         state->cars.pos[carIdx] = carPos;
         const Quat carRot = integrateQuat(
-            state->cars.rot[carIdx],
+            origCarRot,
             cTurnVel[k] * CAR_SPLIT_IMPULSE_TURN_ERP);
         state->cars.rot[carIdx] = carRot;
         state->cars.cen[carIdx] = carPos + carRot.toWorld(hb.offsets);
 
         applyBallCarExtraImpulse(
-            state, ballIdx, carIdx, ballPos, carPos,
-            cPreVel[k], carRot, preSolveVel);
+            state, ballIdx, carIdx, ballPos, origCarPos,
+            cPreVel[k], origCarRot, preSolveVel);
 
         if (cNewTouch[k] > 0.f)
         {

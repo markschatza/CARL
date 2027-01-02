@@ -126,8 +126,10 @@ HoopsHostGeometry buildHoopsGeometry()
         std::copy(carCells[c].begin(), carCells[c].end(), g.carTriIdx.begin() + g.prefix[c]);
     }
 
-    // Build a fine, unpadded broadphase grid dedicated to ball-mesh queries
-    // (excludes synthetic nativeMesh < 0 plane quads).
+    // Build a fine, ball-radius-padded broadphase grid dedicated to single-cell
+    // ball-mesh queries (excludes synthetic nativeMesh < 0 plane quads).
+    const Vec3 ballMargin = Vec3::fill(
+        HOOPS_BALL_COLLISION_RADIUS + HOOPS_BALL_ARENA_CONTACT_BREAK + 1.f);
     const int bWidth = (int)HOOPS_BALL_GRID_DIMS.x;
     const int bCross = bWidth * (int)HOOPS_BALL_GRID_DIMS.y;
     const int bCells = bCross * (int)HOOPS_BALL_GRID_DIMS.z;
@@ -137,9 +139,9 @@ HoopsHostGeometry buildHoopsGeometry()
     {
         if (g.nativeMesh[i] < 0) continue;
         const Int3 lo = aabbToCell3D(
-            g.aabbMin[i], HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
+            g.aabbMin[i] - ballMargin, HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
         const Int3 hi = aabbToCell3D(
-            g.aabbMax[i], HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
+            g.aabbMax[i] + ballMargin, HOOPS_ARENA_MIN, HOOPS_BALL_GRID_DIMS, HOOPS_BALL_CELL_SIZE);
 
         for (int x = lo.x; x <= hi.x; x++)
         for (int y = lo.y; y <= hi.y; y++)
